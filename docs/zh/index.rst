@@ -5,8 +5,9 @@
 cosim-gpu 文档
 ==============
 
-cosim-gpu 用 QEMU 运行真实 Linux 客户机，用 gem5 对 AMD MI300X GPU 做性能仿真，
-两者通过 vfio-user 与共享内存协同。本套文档以中文为主，英文版同步维护。
+cosim-gpu 用 QEMU 运行 Linux 客户机，默认用 rocjitsu 模拟 MI455X。
+从 :ref:`单机双卡 <gs-first-session>` 开始，或用 :ref:`双机四卡 <topo-multi-machine>`
+运行跨客户机 RCCL 测试。研究 MI300X 的时序行为时可选择 gem5。
 
 .. grid:: 1 1 2 2
    :gutter: 2
@@ -29,11 +30,11 @@ cosim-gpu 用 QEMU 运行真实 Linux 客户机，用 gem5 对 AMD MI300X GPU �
 
       Rust 启动器的命令、YAML 流程、会话生命周期与扩展点。
 
-   .. grid-item-card:: QEMU 与 gem5
+   .. grid-item-card:: 模拟器
       :link: simulators/index
       :link-type: doc
 
-      QEMU 的 vhost 与 device model 功能仿真；gem5 的性能仿真。
+      QEMU 客户机、rocjitsu 多卡功能仿真和 gem5 时序仿真。
 
    .. grid-item-card:: 拓扑结构与硬件支持
       :link: topology/index

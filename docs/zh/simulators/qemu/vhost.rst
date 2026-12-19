@@ -36,8 +36,8 @@ vHost 声明适配器 ``kind``\ 、``runtime.binary``\ 和 ``runtime.env``\ 、`
 
 - 客户机内存通过 ``memory-backend-file``\ 映射内存池：``mem-path``\ 指向本机 pool 文件，``offset``\ 是客户机 RAM 区域偏移，``share=on``\ 允许 gem5 共享同一组字节。
 - ``memory_map``\ 描述客户机物理地址区间。Q35 在内存较大时把 RAM 拆成 4 GiB 以下和 4 GiB 以上两段；AArch64 virt 从 1 GiB 开始。PCI 地址空洞不占内存池字节。
-- 每个设备获得一个独立的 ``pcie-root-port``\ ，位于插槽 ``0x10``\ 到 ``0x17``\ ，每个端口 8 个功能；vHost kind 的 ``max_devices``\ 为 64。
-- 设备以 ``vfio-user-pci``\ 客户端挂到对应 root port，``socket``\ 指向设备进程监听的 Unix socket；声明了 ``pci.rom``\ 时通过 ``romfile`` 提供 option ROM。
+- 每个独立设备或共享交换机占用一个 ``pcie-root-port``\ ，位于插槽 ``0x10``\ 到 ``0x17``\ ，每个端口 8 个功能；vHost kind 的 ``max_devices``\ 为 64。
+- 设备以 ``vfio-user-pci``\ 客户端挂到对应根端口或交换机下行端口，``socket``\ 指向设备进程监听的 Unix socket；声明了 ``pci.rom``\ 时通过 ``romfile`` 提供 option ROM。
 - 磁盘使用剩余的插槽，由 QEMU 自行分配。
 
 启动、QMP 与串口

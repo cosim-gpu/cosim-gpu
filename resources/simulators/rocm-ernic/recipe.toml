@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+
+[source]
+path = "third_party/rocm-ernic"
+
+[build]
+entry = "build.py"
+config = "Release"
+binary = "rocm-ernic"
+
+[runtime]
+binary = "python3"
+entry = "run.py"
+shutdown = "poweroff"

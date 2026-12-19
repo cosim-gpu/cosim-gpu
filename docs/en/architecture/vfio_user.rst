@@ -38,8 +38,8 @@ Connection and lifecycle
   session directory, for example ``<run-dir>/<machine>/<device>.sock``;
 - Unix sockets and shared file mappings require host and device processes on
   the same system; there is no network transport;
-- the QEMU vHost command is rendered by the vHost template: one PCIe root port
-  and one ``vfio-user-pci`` client per device, with the socket path and an
+- the QEMU vHost command is rendered by the vHost template: each device has one
+  ``vfio-user-pci`` client behind a dedicated root port or a shared switch, with the socket path and an
   optional ``romfile``;
 - devices start first and the vHost starts only after the listening log and
   socket existence probes pass; shutdown stops the host, then the devices,

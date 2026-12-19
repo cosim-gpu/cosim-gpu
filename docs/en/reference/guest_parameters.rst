@@ -63,7 +63,7 @@ Before ``modprobe``, write the VBIOS to guest physical address ``0xC0000``:
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
+   dd if="$COSIM_DEVICE_DIR/rom" of=/dev/mem bs=1k seek=768 count=128
 
 .. list-table::
    :header-rows: 1
@@ -72,8 +72,8 @@ Before ``modprobe``, write the VBIOS to guest physical address ``0xC0000``:
      - Value
      - Meaning
    * - ``if``
-     - ``/root/roms/mi300.rom``
-     - ROM file inside the guest image
+     - ``$COSIM_DEVICE_DIR/rom``
+     - MI300X VBIOS ROM file staged at runtime from ``device.toml`` ``[guest.files]``
    * - ``of``
      - ``/dev/mem``
      - physical memory device
@@ -130,7 +130,7 @@ The guest kernel boots with the following command line, recorded in the vHost ``
    * - ``modprobe.blacklist=amdgpu``
      - stops the kernel or udev from auto-loading the driver before the ROM is written
 
-``modprobe.blacklist=amdgpu`` only prevents auto-loading; the initialization service removes the runtime blacklist after writing the ROM, then runs ``modprobe`` with the fixed parameters.
+``modprobe.blacklist=amdgpu`` only prevents auto-loading; ``initialize.sh`` removes the runtime blacklist after installing firmware and writing the ROM, then runs ``modprobe`` with the fixed parameters.
 
 IP block mask
 -------------
@@ -227,15 +227,15 @@ At runtime, ``resources/devices/gpu/mi300x/device.toml`` injects ``initialize.sh
    * - Step
      - Action
    * - 1
-     - write ``$COSIM_DEVICE_DIR/mi300.rom`` to ``0xC0000`` through ``/dev/mem`` (x86_64)
+     - copy ``$COSIM_DEVICE_DIR/ip_discovery`` to ``/usr/lib/firmware/amdgpu/ip_discovery.bin``
    * - 2
-     - install ``$COSIM_DEVICE_DIR/mi300_discovery`` under ``/usr/lib/firmware/amdgpu/`` and link it as ``ip_discovery.bin``
+     - write ``$COSIM_DEVICE_DIR/rom`` to ``0xC0000`` through ``/dev/mem`` and verify the PCI option ROM (x86_64)
    * - 3
-     - remove the runtime ``amdgpu`` blacklist left by the kernel command line and ``/etc/modprobe.d/``
+     - remove the runtime ``amdgpu`` blacklist left by the kernel command line under ``/run/modprobe.d/``
    * - 4
-     - run ``modprobe amdgpu`` with the parameters above, falling back to ``insmod`` of the DKMS module
+     - run ``modprobe -v amdgpu`` with the parameters above
    * - 5
-     - check that every AMD PCI device has a DRM card and exit non-zero otherwise
+     - check that every matching AMD PCI device is bound to ``amdgpu`` and ``/dev/kfd`` exists; exit non-zero otherwise
 
 Verification and sources
 ------------------------

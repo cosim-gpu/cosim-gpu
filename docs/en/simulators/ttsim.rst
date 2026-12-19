@@ -32,6 +32,7 @@ The common CI discovers dependencies through the ``ubuntu-wormhole`` profile.
 .. code-block:: bash
 
    just build-all --machine resources/machines/ubuntu-wormhole.yaml --dry-run
+   just test-machine resources/machines/ubuntu-wormhole.yaml --dry-run
    just build-simulator qemu 3
    just build-simulator ttsim 3
    just build-cosim
@@ -40,7 +41,9 @@ The common CI discovers dependencies through the ``ubuntu-wormhole`` profile.
    just test-regression build/wormhole-001 \
        build/images/ubuntu/24.04/x86_64/tt-kmd/2.13.1-pre ubuntu-wormhole
 
-The software-stack image installs only the pinned kernel, tt-kmd and matching
+``ubuntu-wormhole.yaml`` declares ``ubuntu/24.04/x86_64`` and resolves the
+``tt-kmd/2.13.1-pre`` image and ``ttsim`` test suite from the device's
+``tt-kmd/wormhole`` capability. The software-stack image installs only the pinned kernel, tt-kmd and matching
 UAPI header. Driver loading belongs to the device recipe. The test suite compiles
 ``brisc_add.c`` in the guest, so test edits do not require image rebuilds.
 The test configures TLB windows through ``/dev/tenstorrent/0``, writes an RV32

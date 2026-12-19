@@ -2,7 +2,7 @@
 
 //! Commands rendered from YAML argument lists or command templates.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use minijinja::{Environment, UndefinedBehavior};
@@ -83,6 +83,8 @@ impl CommandTemplate {
 #[non_exhaustive]
 #[derive(Clone, Debug, Serialize)]
 pub struct TemplateDevice {
+    /// Backend-owned socket naming for each device in the instance.
+    pub socket: Option<String>,
     /// Argument template.
     pub command: CommandTemplate,
     /// Output text the device prints after it starts listening.
@@ -100,16 +102,66 @@ pub struct TemplateDevice {
 }
 
 impl TemplateDevice {
-    pub(super) fn launch(&self, device: &Device, context: &DeviceContext<'_>) -> Result<Launch> {
-        let regions = context
-            .layout
-            .regions_of(&device.id)
+    /// Resolves the native endpoint paths of one simulator instance.
+    pub fn sockets(&self, device: &Device, base: &Path) -> Result<Vec<PathBuf>> {
+        let mut env = Environment::new();
+        env.set_undefined_behavior(UndefinedBehavior::Strict);
+        let paths: Vec<PathBuf> = device
+            .devices
             .iter()
-            .map(|region| (region.name.clone(), json!(region)))
-            .collect::<Map<_, _>>();
-        let template_context = json!({"id": device.id, "machine": context.machine.id,
+            .enumerate()
+            .map(|(index, id)| {
+                let path = match &self.socket {
+                    Some(template) => PathBuf::from(env.render_str(
+                        template,
+                        json!({
+                            "id": id, "index": index, "count": device.devices.len(), "socket": base,
+                        }),
+                    )?),
+                    None if device.devices.len() == 1 => base.to_path_buf(),
+                    None => {
+                        let stem = base
+                            .file_stem()
+                            .context("device socket path requires a filename")?
+                            .to_string_lossy();
+                        let ext = base
+                            .extension()
+                            .map(|value| value.to_string_lossy())
+                            .unwrap_or("sock".into());
+                        base.with_file_name(format!("{stem}-{index}.{ext}"))
+                    }
+                };
+                ensure!(
+                    path.parent() == base.parent(),
+                    "device sockets must stay in the machine directory"
+                );
+                Ok(path)
+            })
+            .collect::<Result<_>>()?;
+        let unique: std::collections::BTreeSet<_> = paths.iter().collect();
+        ensure!(unique.len() == paths.len(), "device sockets must be unique");
+        Ok(paths)
+    }
+
+    pub(super) fn launch(&self, device: &Device, context: &DeviceContext<'_>) -> Result<Launch> {
+        let sockets = self.sockets(device, context.socket)?;
+        let devices = device
+            .devices
+            .iter()
+            .zip(&sockets)
+            .map(|(id, socket)| {
+                let regions = context
+                    .layout
+                    .regions_of(id)
+                    .iter()
+                    .map(|region| (region.name.clone(), json!(region)))
+                    .collect::<Map<_, _>>();
+                json!({"id": id, "socket": socket, "regions": regions, "pci": device.pci})
+            })
+            .collect::<Vec<_>>();
+        let template_context = json!({"id": device.id, "machine": context.machine.id, "devices": devices,
             "socket": context.socket, "qmp": context.qmp, "pool": context.pool,
-            "ram": context.layout.ram, "regions": regions,
+            "ram": context.layout.ram, "regions": devices[0]["regions"],
             "guest_ranges": context.layout.guest_ranges, "args": self.args,
             "config": self.config, "model_file": self.model_file, "entry": self.entry,
             "model": device.model, "run_dir": context.run_dir, "node_dir": context.node_dir});
@@ -130,9 +182,7 @@ impl TemplateDevice {
                 timeout: None,
             });
         }
-        probes.push(Probe::Socket {
-            path: context.socket.to_path_buf(),
-        });
+        probes.extend(sockets.into_iter().map(|path| Probe::Socket { path }));
         if self.qmp {
             probes.push(Probe::Qmp {
                 path: context.qmp.to_path_buf(),

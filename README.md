@@ -1,12 +1,13 @@
 <div align="center">
   <h1 align="center">Cosim-GPU</h1>
-  <p><strong>YAML-driven QEMU + gem5 co-simulation for AMD MI300X</strong></p>
+  <p><strong>Multi-GPU and multi-machine co-simulation with QEMU and rocjitsu</strong></p>
 </div>
 
 <p align="center">
   <img alt="Linux x86_64 and ARM64" src="https://img.shields.io/badge/Linux-x86%5F64%20%7C%20ARM64-FCC624?logo=linux&amp;logoColor=black">
   <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust&amp;logoColor=white">
   <img alt="QEMU Device Models" src="https://img.shields.io/badge/QEMU-vfio--user-FF6600">
+  <img alt="rocjitsu MI455X" src="https://img.shields.io/badge/rocjitsu-MI455X-ED1C24">
   <img alt="gem5 MI300X" src="https://img.shields.io/badge/gem5-MI300X-6f42c1">
   <img alt="ROCm HIP" src="https://img.shields.io/badge/ROCm-HIP-ED1C24">
   <img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-34a853">
@@ -23,16 +24,21 @@
   <a href="https://gevico.github.io/cosim-gpu/en/architecture/">Architecture</a>
 </p>
 
-Define QEMU and Device Model settings in YAML, then launch a session with the
-Rust <code>cosim</code> CLI. The Host runs Host-side QEMU and separate gem5 or
-QEMU Device Model processes. QEMU uses KVM or TCG to run the vHost OS and
-presents each vGPU/vGPGPU through the **vfio-user** interface backed by
-libvfio-user.
+Describe machines, devices and clusters in YAML and launch them with the Rust
+`cosim` CLI. **rocjitsu** is the default GPU backend. Each machine runs one
+QEMU Linux guest and one rocjitsu process serving a group of MI455X GPUs over
+vfio-user. Select gem5 for MI300X and timing experiments.
 
-## Architecture in motion
+| Scenario | Topology | RCCL data channels |
+|---|---|---|
+| Default, two GPUs | [mi455x-pair.yaml](resources/machines/mi455x-pair.yaml) | Local P2P/IPC |
+| Two guests, four GPUs | [mi455x-2x2.yaml](resources/clusters/mi455x-2x2.yaml) | Local P2P/IPC and inter-guest NET/Socket |
 
-Describe one machine or a group of machines in YAML. Each vHost has its own
-QEMU process, GPU Device Models and shared memory pool on the Host.
+Multi-machine regressions run several guests on one host. The runner creates a
+private Ethernet network for RCCL. Ionic RDMA has a separate topology and test.
+
+<details>
+<summary>MI300X topology illustrations for gem5</summary>
 
 <table>
   <tr>
@@ -40,23 +46,25 @@ QEMU process, GPU Device Models and shared memory pool on the Host.
       <h3>Single-node multi-GPU</h3>
       <p><strong>1 vHost · 8 MI300X<br>96 GiB pool</strong></p>
       <img src="docs/images/readme/single-node-multi-gpu.gif" width="440"
-           alt="One QEMU vHost connects to eight gem5 MI300X processes,
+           alt="One QEMU vHost connects to eight MI300X GPUs,
                 with 32 GiB of RAM and eight 8 GiB VRAM regions.">
-      <p><a href="resources/machines/gpu-8.yaml">gpu-8.yaml</a> gives each
-         GPU its own gem5 process.</p>
+      <p><a href="resources/machines/gpu-8.yaml">gpu-8.yaml</a>
+         models eight GPUs in one gem5 process.</p>
     </td>
     <td width="50%" align="center" valign="top">
       <h3>Multi-node multi-GPU</h3>
       <p><strong>4 vHosts · 32 MI300X<br>4 × 96 GiB pools</strong></p>
       <img src="docs/images/readme/multi-node-multi-gpu.gif" width="440"
            alt="The topology expands into four independent QEMU vHosts,
-                each with eight gem5 MI300X processes and its own memory pool.">
+                each with eight MI300X GPUs and its own memory pool.">
       <p><a href="resources/clusters/cluster-4x8.yaml">cluster-4x8.yaml</a>
          uses <code>count: 4</code> to create four independent machines
          in one local session.</p>
     </td>
   </tr>
 </table>
+
+</details>
 
 ### QEMU ↔ gem5: control messages and shared memory
 
@@ -82,6 +90,8 @@ flowchart LR
 
     subgraph Host OS
         CLI --> H[Host-side QEMU]
+        CLI --> R[rocjitsu MI455X]
+        H <-->|vfio-user| R
         CLI --> G[gem5 MI300X Device Model]
         CLI --> Q[QEMU Device Model]
         H <-->|vfio-user / libvfio-user| G
@@ -99,20 +109,16 @@ simulated vGPU/vGPGPU behavior and timing.
 
 ## Quick start
 
+Build once on an x86_64 host with KVM. Both topologies share the same image.
+
 ~~~bash
-# Build the toolchain and x86_64 vHost image on the Host with KVM
+just build-all --dry-run
 just build-all
-just run-topology resources/machines/single-gpu.yaml
+just test-machine
+just test-machine resources/clusters/mi455x-2x2.yaml
 ~~~
 
-The first image build uses the selected vHost recipe under
-`resources/images/recipes/` and stores its verified disk and kernel under
-`build/images/`. Inspect the resolved recipe and launch commands without
-building or starting processes:
-
-~~~bash
-just run-topology resources/machines/single-gpu.yaml --dry-run
-~~~
+Run `just run-topology` for an interactive two-GPU guest. Use `--machine` with `just build-all` to select other targets.
 
 ### Sample topologies
 

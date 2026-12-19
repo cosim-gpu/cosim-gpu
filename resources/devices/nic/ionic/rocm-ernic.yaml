@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+recipe:
+  simulator: rocm-ernic
+  kind: rocm-ernic-ionic
+  model: ionic.ini
+  ready_log: 'rocm-ernic: Device realized, waiting for client connection...'
+  runtime:
+    command: |
+      {{ ([entry, "--socket", socket, "--nic-profile", model_file,
+          "--endpoint", machine ~ "." ~ id,
+          "--guest-context", node_dir ~ "/guest.json",
+          "--stats-file", node_dir ~ "/stats.txt",
+          "--backend", args.backend] + args.extra) | tojson }}
+  defaults:
+    memory_regions: []
+  requirements:
+    memory_map: false
+    regions: {}
+  parameters:
+    backend:
+      type: string
+      default: loopback
+    extra:
+      type: string-list
+      default: []
+templates:
+  ionic:
+    recipe: nic/ionic/rocm-ernic

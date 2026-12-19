@@ -34,6 +34,39 @@ omit the trailing ``/`` and any ``./`` prefix.
 The parser accepts architecture names ``x86_64``, ``aarch64`` and ``riscv64``.
 An actual build also needs a matching base image, QEMU and installation steps.
 
+A machine may specify just ``vhost.image: ubuntu/24.04/x86_64``. After applying
+templates and overlays, the resolver collects ``[guest].software`` from each
+machine's attached devices. Eight MI300X cards share the ``amdgpu/gfx942``
+requirement. Adding an Ionic NIC also requires ``ionic`` in the image.
+
+The resolver searches the workspace's ``resources/images/recipes``.
+The base image lists its capabilities in ``[software].provides``. Each optional
+``[components.<name>]`` declares ``requires`` and ``files``. When all prerequisites
+are available, the resolver selects the component and adds its name to the
+available capabilities. This repeats until no further components match.
+Exactly one recipe must cover the machine's requirements. A full five-component
+path can pin a compatible recipe.
+
+A component can set ``min_gpus`` to require a minimum number of local GPUs.
+The resolver counts GPUs across simulator instances. In the Ubuntu 24.04
+ROCm 10.3 recipe, ``amdgpu/gfx1250`` selects ``hip``, whose package list includes
+the HIP runtime, headers and compiler. With at least two GPUs, ``rccl`` adds
+the RCCL library, headers, gfx1250 kernels and AMD SMI. The image builder and
+test selector share the resolved component list.
+
+For example, ``resources/machines/mi300x-ionic.yaml`` selects
+``ubuntu/26.04/x86_64``. The MI300X requires ``amdgpu/gfx942``, which enables
+``hip`` and in turn ``rccl``. The Ionic NIC requires ``ionic``, which enables
+``rdma``. The builder runs the corresponding Ansible tasks in dependency order.
+Sorted component names distinguish the mixed ``base/1+hip+rccl+rdma`` cache
+from the NIC-only ``base/1+rdma`` cache.
+Resolution fails if the selected OS has no compatible recipe.
+
+The ``--resources`` option only changes where
+topology resources are found. Builds, runs and regressions use the same image.
+``inspect.inputs`` tracks candidate recipes and scanned directories for build
+caches and CI. The recipe defines package versions and installation steps.
+
 Files in a recipe
 -----------------
 
@@ -60,9 +93,9 @@ documented in :ref:`ref-guest-parameters`.
 recipe.toml fields
 ------------------
 
-The three sections in ``recipe.toml`` are ``base`` for the base image,
-``provision`` for preparing the build VM and running installation, and
-``result`` for declaring exported files.
+``recipe.toml`` contains ``base`` for the base image, ``provision`` for the build
+VM and installation, and ``result`` for exported files. The optional string list
+``software.provides`` declares the software capabilities provided by the recipe.
 
 The required top-level integer ``schema`` identifies the recipe file format
 version, currently ``2``. Its main purpose today is to explicitly reject old
@@ -433,8 +466,8 @@ duplicate configuration.
      - Source and purpose
    * - ``cosim_recipe``
      - Directory-derived ``distribution``, ``release``, ``architecture``,
-       ``software`` and ``software_release``. For example, use the software
-       version when constructing a package repository URL.
+       ``software`` and ``software_release``, plus the ``components`` list of tasks
+       selected for the attached devices.
    * - ``cosim_recipe_variables``
      - String mapping from ``[provision.variables]``.
    * - ``cosim_provision_files``

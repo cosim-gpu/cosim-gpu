@@ -81,7 +81,7 @@ Costs and limitations
 
 - Host and devices must be on the same system; device models cannot be moved
   to another machine.
-- There is no network, xGMI or switch model between machines; remote
+- The orchestrator does not model networks, xGMI or switches between machines; remote
   placement is rejected by the local executor.
 - QEMU device models are functional only and provide no timing; use gem5
   models when timing matters.

@@ -123,7 +123,7 @@ Limitations
 
 - The host is paused and there is no guest; the guest device-driver path is outside this board.
 - ``edu`` is a test device with no matching guest driver.
-- ``qemu-device`` rejects ``config`` and private memory regions; the launch contract is fixed by the adapter.
+- ``qemu-device`` is declared in ``resources/devices/pci/qemu-edu.yaml`` using ``args.device`` and ``qmp: true``; it does not map private ``memory_regions``.
 - Running needs the locally built QEMU; a system QEMU is not guaranteed to include vfio-user support. Running a session needs Linux glibc and ``setpriv``.
 
 Related pages

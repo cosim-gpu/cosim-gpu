@@ -63,7 +63,7 @@ VGA ROM 写入
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
+   dd if="$COSIM_DEVICE_DIR/rom" of=/dev/mem bs=1k seek=768 count=128
 
 .. list-table::
    :header-rows: 1
@@ -72,8 +72,8 @@ VGA ROM 写入
      - 值
      - 含义
    * - ``if``
-     - ``/root/roms/mi300.rom``
-     - 客户机镜像内的 ROM 文件
+     - ``$COSIM_DEVICE_DIR/rom``
+     - 运行时按 ``device.toml`` ``[guest.files]`` 注入的 MI300X VBIOS ROM 文件
    * - ``of``
      - ``/dev/mem``
      - 物理内存设备
@@ -130,7 +130,7 @@ VGA ROM 写入
    * - ``modprobe.blacklist=amdgpu``
      - 阻止内核或 udev 在 ROM 写入前自动加载驱动
 
-``modprobe.blacklist=amdgpu`` 只用于阻止自动加载；初始化服务会在写入 ROM 后删除该运行时黑名单，再执行带固定参数的 ``modprobe``。
+``modprobe.blacklist=amdgpu`` 只用于阻止自动加载；``initialize.sh`` 会在安装固件并写入 ROM 后删除该运行时黑名单，再执行带固定参数的 ``modprobe``。
 
 IP block mask
 -------------
@@ -227,15 +227,15 @@ IP block mask
    * - 步骤
      - 动作
    * - 1
-     - 从 ``$COSIM_DEVICE_DIR`` 将 ``mi300.rom`` 写入 ``/dev/mem`` 的 ``0xC0000``\ （x86_64）
+     - 将 ``$COSIM_DEVICE_DIR/ip_discovery`` 复制到 ``/usr/lib/firmware/amdgpu/ip_discovery.bin``
    * - 2
-     - 将 ``$COSIM_DEVICE_DIR/mi300_discovery`` 安装到 ``/usr/lib/firmware/amdgpu/`` 并链接为 ``ip_discovery.bin``
+     - 从 ``$COSIM_DEVICE_DIR/rom`` 将 VBIOS 写入 ``/dev/mem`` 的 ``0xC0000`` 并校验 PCI option ROM（x86_64）
    * - 3
-     - 删除内核命令行与 ``/etc/modprobe.d/`` 留下的运行时 ``amdgpu`` blacklist
+     - 删除内核命令行在 ``/run/modprobe.d/`` 生成的运行时 ``amdgpu`` blacklist
    * - 4
-     - 执行带上述参数的 ``modprobe amdgpu``，失败时回退到 ``insmod`` DKMS 模块
+     - 执行带上述参数的 ``modprobe -v amdgpu``
    * - 5
-     - 检查每个 AMD PCI 设备都有对应 DRM card，否则以非零状态退出
+     - 检查每个匹配的 AMD PCI 设备都已绑定到 ``amdgpu`` 且 ``/dev/kfd`` 存在，否则以非零状态退出
 
 校验与来源
 ----------

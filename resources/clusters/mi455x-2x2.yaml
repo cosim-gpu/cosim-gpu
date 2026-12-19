@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - machines/mi455x-pair.yaml
+machines:
+  - {id: m0, use: mi455x-pair}
+  - {id: m1, use: mi455x-pair}

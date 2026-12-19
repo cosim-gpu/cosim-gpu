@@ -93,6 +93,10 @@ variable "ansible_tmp_dir" {
   type = string
 }
 
+variable "ansible_control_path_dir" {
+  type = string
+}
+
 variable "ansible_variables" {
   type = any
 }
@@ -145,7 +149,7 @@ build {
     use_proxy       = true
     ansible_env_vars = [
       "ANSIBLE_LOCAL_TEMP=${var.ansible_tmp_dir}",
-      "ANSIBLE_SSH_CONTROL_PATH_DIR=/tmp/cosim-ansible-cp",
+      "ANSIBLE_SSH_CONTROL_PATH_DIR=${var.ansible_control_path_dir}",
     ]
     extra_arguments = ["--extra-vars", jsonencode(var.ansible_variables)]
   }
@@ -157,7 +161,7 @@ build {
     use_proxy       = true
     ansible_env_vars = [
       "ANSIBLE_LOCAL_TEMP=${var.ansible_tmp_dir}",
-      "ANSIBLE_SSH_CONTROL_PATH_DIR=/tmp/cosim-ansible-cp",
+      "ANSIBLE_SSH_CONTROL_PATH_DIR=${var.ansible_control_path_dir}",
     ]
     extra_arguments = ["--extra-vars", jsonencode(var.ansible_variables)]
   }

@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+
+schema = 2
+
+[components.hip]
+requires = ["amdgpu/gfx1250"]
+files.hip = "resources/images/recipes/ubuntu/26.04/x86_64/rocm/10.3/files/rocm-packages.yml"
+
+[components.rccl]
+requires = ["hip"]
+files.rccl = "resources/images/recipes/ubuntu/26.04/x86_64/rocm/10.3/files/rccl-packages.yml"
+
+# Require hip so ionic-only and mi300x-ionic topologies keep selecting base/1.
+[components.rdma]
+requires = ["ionic", "hip"]
+files.rdma = "resources/images/tasks/ionic.yml"
+files.guest_contract = "third_party/rocm-ernic/ci/images/guest/pins.env"
+
+[base]
+url = "https://cloud-images.ubuntu.com/releases/26.04/release-20261129/ubuntu-26.04-server-cloudimg-amd64.img"
+sha256 = "28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d"
+format = "qcow2"
+
+[provision]
+image_name = "cosim-ubuntu26-rocm10-3"
+disk_size = "24000M"
+disk_format = "qcow2"
+cpus = 4
+memory_mb = 4096
+ssh_username = "ubuntu"
+accelerator = "kvm"
+machine_type = "q35"
+cpu_model = "host"
+playbook = "provision.yml"
+
+[provision.variables]
+kernel_release = "7.0.0-44-generic"
+kernel_version = "7.0.0-44.44"
+amdgpu_release = "31.60"
+amdgpu_dkms_version = "1:7.1.9.31600000-2407772.26.04"
+amdgpu_firmware_version = "1:31.60.0.0.31600000-2407772.26.04"
+rocm_snapshot = "20261111-42927985179"
+rocm_version = "10.3.0~20261111-42927985179"
+
+[provision.files]
+disable_periodic_apt = "resources/images/tasks/disable-periodic-apt.yml"
+serial_console = "resources/images/tasks/serial-console.yml"
+defer_drivers = "resources/images/tasks/defer-drivers.yml"
+
+[result]
+
+[[result.files]]
+name = "kernel-release"
+guest_path = "/opt/cosim/kernel-release"
+
+[[result.files]]
+name = "amdgpu-module.txt"
+guest_path = "/opt/cosim/amdgpu-module.txt"
+
+[[result.files]]
+name = "image-packages.tsv"
+guest_path = "/opt/cosim/image-packages.tsv"
+
+[[result.files]]
+name = "hipcc-version.txt"
+guest_path = "/opt/cosim/hipcc-version.txt"
+
+[[result.files]]
+name = "os-release"
+guest_path = "/etc/os-release"

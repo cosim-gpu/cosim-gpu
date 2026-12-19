@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 2
+
+[components.rdma]
+requires = ["ionic"]
+
+[components.rdma.files]
+rdma = "resources/images/tasks/ionic.yml"
+guest_contract = "third_party/rocm-ernic/ci/images/guest/pins.env"
+
+[components.hip]
+requires = ["amdgpu/gfx942"]
+files.hip = "resources/images/tasks/hip.yml"
+
+[components.rccl]
+requires = ["hip"]
+files.rccl = "resources/images/tasks/rccl.yml"
+
+[base]
+url = "https://cloud-images.ubuntu.com/releases/26.04/release-20261129/ubuntu-26.04-server-cloudimg-amd64.img"
+sha256 = "28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d"
+format = "qcow2"
+
+[provision]
+image_name = "cosim-ubuntu"
+disk_size = "24000M"
+disk_format = "qcow2"
+cpus = 4
+memory_mb = 4096
+ssh_username = "ubuntu"
+accelerator = "kvm"
+machine_type = "q35"
+cpu_model = "host"
+playbook = "provision.yml"
+
+[provision.variables]
+rocm_repository = "https://repo.radeon.com/rocm/apt/7.1 noble main"
+
+[provision.files]
+disable_periodic_apt = "resources/images/tasks/disable-periodic-apt.yml"
+serial_console = "resources/images/tasks/serial-console.yml"
+defer_drivers = "resources/images/tasks/defer-drivers.yml"
+
+[result]
+[[result.files]]
+name = "kernel-release"
+guest_path = "/opt/cosim/kernel-release"
+[[result.files]]
+name = "image-packages.tsv"
+guest_path = "/opt/cosim/image-packages.tsv"
+[[result.files]]
+name = "os-release"
+guest_path = "/etc/os-release"

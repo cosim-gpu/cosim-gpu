@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Keep both guests within the 16 GiB hosted CI runner (8 GiB total /dev/shm).
+version: 1
+machines:
+  - id: m0
+    vhost: {memory: 4G}
+    devices:
+      - {id: gpu, devices: 1}
+  - id: m1
+    vhost: {memory: 4G}
+    devices:
+      - {id: gpu, devices: 1}

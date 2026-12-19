@@ -5,8 +5,16 @@
 验证客户机
 ==========
 
-本页在客户机内确认 amdgpu 驱动与 ROCm 栈已就绪，并运行第一个 HIP 程序。
-驱动参数与手动恢复的完整说明见第 4 章，本页只走默认路径。
+默认的 rocjitsu 双卡机器可以直接从宿主机验证。
+
+.. code-block:: bash
+
+   just test-machine
+
+测试运行器挂载 MI455X 设备资源，执行 ``initialize.sh``，然后运行 RCCL 集合通信套件
+（``all_reduce``、``broadcast``、``reduce``、``all_gather``、``reduce_scatter``、
+``send_recv``），并核对数据通道显示 ``via P2P/IPC``。单卡 ``hip`` 套件默认在单卡拓扑下
+自动执行。MI455X 使用 ``gfx1250-strict`` 编译目标。以下手动步骤专供 gem5 的 MI300X 示例使用。
 
 运行时设备初始化
 ----------------
@@ -15,10 +23,12 @@ OS 镜像保持设备无关，开机默认将 ``amdgpu`` 加入 blacklist。客�
 ``resources/devices/gpu/<device>/initialize.sh``\ （回归运行时自动通过 9p 注入并执行），
 以 MI300X 为例：
 
-1. 将 ``$COSIM_DEVICE_DIR/mi300.rom`` 写入物理地址 ``0xC0000`` 的 VGA ROM 区域；
-2. 将 ``$COSIM_DEVICE_DIR/mi300_discovery`` 安装到 ``/usr/lib/firmware/amdgpu/`` 并链接为 ``ip_discovery.bin``；
+1. 将 ``$COSIM_DEVICE_DIR/ip_discovery`` 复制到
+   ``/usr/lib/firmware/amdgpu/ip_discovery.bin``；
+2. 在 ``x86_64`` 上，将 ``$COSIM_DEVICE_DIR/rom`` 写入物理地址 ``0xC0000`` 的
+   VGA ROM 区域并校验 PCI option ROM；
 3. 移除运行时 modprobe blacklist，然后用固定参数加载 ``amdgpu``；
-4. 检查每个 AMD PCI 设备都有对应的 DRM card，否则以非零状态退出。
+4. 检查每个匹配的 AMD PCI 设备都已绑定到 ``amdgpu`` 且 ``/dev/kfd`` 存在，否则以非零状态退出。
 
 手动在串口加载驱动前，先确保已执行初始化脚本或按 :ref:`sim-guest-driver` 完成 ROM 写入与 ``modprobe``。
 
@@ -97,13 +107,15 @@ timer 警告属于正常现象，是 DRM 探测 ring buffer 时的超时回退�
 手动恢复驱动
 ------------
 
-只有自动服务未执行或需要重新加载驱动时才使用手动步骤。按顺序执行：
+仅在脱离回归运行器手动拉起交互会话或需要重新加载驱动时使用手动步骤。设
+``COSIM_DEVICE_DIR`` 指向已注入的 MI300X 资产目录（含 ``rom`` 与 ``ip_discovery``），按顺序执行：
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
-   ln -sf /usr/lib/firmware/amdgpu/mi300_discovery \
-       /usr/lib/firmware/amdgpu/ip_discovery.bin
+   mkdir -p /usr/lib/firmware/amdgpu
+   cp "$COSIM_DEVICE_DIR/ip_discovery" /usr/lib/firmware/amdgpu/ip_discovery.bin
+   dd if="$COSIM_DEVICE_DIR/rom" of=/dev/mem bs=1k seek=768 count=128
+   rm -f /run/modprobe.d/*blacklist*
    modprobe amdgpu ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 \
        ras_enable=0 discovery=2
 

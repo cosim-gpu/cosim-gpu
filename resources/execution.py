@@ -11,29 +11,71 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from resources.images.recipe import list_recipes, load_recipe as image_recipe
-from resources.simulators.recipe import load_recipe as simulator_recipe
+from resources.simulators.recipe import (
+    host_architecture,
+    load_recipe as simulator_recipe,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _INSPECT_CACHE: dict[
     tuple[
         Path,
-        tuple[Path, str],
-        tuple[tuple[Path, str], ...],
+        Path,
+        tuple[Path, ...],
         Path | None,
+        str,
+        str | None,
     ],
-    dict,
+    tuple[tuple[tuple[Path, str], ...], dict],
 ] = {}
 
 
-def _file_signature(path: Path) -> tuple[Path, str]:
-    digest = (
-        hashlib.sha256(path.read_bytes()).hexdigest()
-        if path.is_file()
-        else ""
-    )
-    return (path, digest)
+def input_signature(path: Path) -> tuple[Path, str]:
+    """Hash a file's contents or a directory's entry names."""
+    if path.is_file():
+        content = path.read_bytes()
+    elif path.is_dir():
+        content = "\n".join(sorted(p.name for p in path.iterdir())).encode()
+    else:
+        return (path, "")
+    return (path, hashlib.sha256(content).hexdigest())
+
+
+def _inspect_tracked_files(
+    workspace: Path,
+    resolved_machine: Path,
+    resolved_overlays: tuple[Path, ...],
+    resolved_launcher: Path | None,
+    result: dict,
+) -> list[Path]:
+    tracked: set[Path] = {resolved_machine, *resolved_overlays}
+    if resolved_launcher is not None:
+        tracked.add(resolved_launcher)
+    tracked.update(Path(item) for item in result.get("inputs", ()))
+    plan = dependencies(result)
+    for simulator in plan["simulators"]:
+        tracked.add(
+            workspace / "resources/simulators" / simulator / "recipe.toml"
+        )
+    for image in plan["images"]:
+        tracked.add(image_recipe(workspace, image).recipe_file)
+    for machine in result.get("machines", ()):
+        for device in machine.get("devices", ()):
+            recipe = device.get("recipe")
+            if recipe:
+                tracked.add(
+                    workspace / "resources/devices" / f"{recipe}.yaml"
+                )
+                tracked.add(
+                    workspace
+                    / "resources/devices"
+                    / Path(recipe).parent
+                    / "device.toml"
+                )
+    return sorted(tracked)
 
 
 def inspect(
@@ -53,24 +95,51 @@ def inspect(
     resolved_launcher = launcher.resolve() if launcher else None
     key = (
         workspace,
-        _file_signature(resolved_machine),
-        tuple(_file_signature(path) for path in resolved_overlays),
+        resolved_machine,
+        resolved_overlays,
         resolved_launcher,
+        host_architecture(),
+        None if resolved_launcher else os.environ.get("COSIM_ENV"),
     )
-    if key in _INSPECT_CACHE:
-        return copy.deepcopy(_INSPECT_CACHE[key])
+    cached = _INSPECT_CACHE.get(key)
+    if cached is not None:
+        signatures, result = cached
+        if all(
+            input_signature(path) == (path, digest)
+            for path, digest in signatures
+        ):
+            return copy.deepcopy(result)
     overlay_args = [
         item for path in resolved_overlays for item in ("--overlay", str(path))
     ]
     command = (
-        [str(resolved_launcher), "inspect", str(machine), *overlay_args]
+        [
+            str(resolved_launcher),
+            "inspect",
+            str(resolved_machine),
+            *overlay_args,
+        ]
         if resolved_launcher
-        else ["just", "run-cli", "inspect", str(machine), *overlay_args]
+        else [
+            "just",
+            "run-cli",
+            "inspect",
+            str(resolved_machine),
+            *overlay_args,
+        ]
     )
     result = json.loads(
         subprocess.check_output(command, cwd=workspace, text=True)
     )
-    _INSPECT_CACHE[key] = result
+    tracked = _inspect_tracked_files(
+        workspace,
+        resolved_machine,
+        resolved_overlays,
+        resolved_launcher,
+        result,
+    )
+    signatures = tuple(input_signature(path) for path in tracked)
+    _INSPECT_CACHE[key] = (signatures, result)
     return copy.deepcopy(result)
 
 
@@ -223,6 +292,8 @@ def sources(
     files=(),
     regressions=(),
     topologies=(),
+    *,
+    runtime_only: bool = False,
 ) -> list[str]:
     from resources.regression import load_regression
 
@@ -245,7 +316,9 @@ def sources(
                 checks = device.get("checks", {})
                 inputs.extend(map(Path, checks.get("sources", ())))
     for name in simulators:
-        inputs.extend(simulator_recipe(workspace, name).sources)
+        recipe = simulator_recipe(workspace, name)
+        if not runtime_only or recipe.runtime_needs_source:
+            inputs.extend(recipe.sources)
     for identifier in images:
         recipe = image_recipe(workspace, identifier)
         inputs.extend(recipe.provision_files.values())
@@ -293,12 +366,19 @@ def build_commands(
 
 
 def main() -> None:
-    from resources.regression import list_regressions
+    from resources.regression import (
+        list_regressions, load_suite_regression, matching_suites,
+    )
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
     command = commands.add_parser("inspect")
     command.add_argument("machine", type=Path)
+    command = commands.add_parser("test")
+    command.add_argument("machine", type=Path)
+    command.add_argument("--dry-run", action="store_true")
+    command.add_argument("--suite", action="append")
+    command.add_argument("--test-timeout", type=int)
     command = commands.add_parser("build")
     command.add_argument("backends", nargs="*")
     command.add_argument("--machine", action="append", type=Path, default=[])
@@ -307,17 +387,66 @@ def main() -> None:
     command.add_argument("--simulator", action="append", default=[])
     command.add_argument("--image", action="append", default=[])
     command.add_argument("--regression", action="append", default=[])
+    command.add_argument("--runtime", action="store_true")
     command.add_argument("--all", action="store_true")
     args = parser.parse_args()
     if args.operation == "sources":
         simulators = available_backends(ROOT) if args.all else args.simulator
         images = list_recipes(ROOT) if args.all else args.image
         regressions = list_regressions(ROOT) if args.all else args.regression
-        paths = sources(ROOT, simulators, images, regressions=regressions)
+        paths = sources(
+            ROOT,
+            simulators,
+            images,
+            regressions=regressions,
+            runtime_only=args.runtime,
+        )
         initialize(ROOT, paths)
         return
     if args.operation == "inspect":
         print(json.dumps(dependencies(inspect(args.machine)), sort_keys=True))
+        return
+    if args.operation == "test":
+        machine = args.machine.resolve().relative_to(ROOT)
+        topology = inspect(machine)
+        machines = topology["machines"]
+        images = dependencies(topology)["images"]
+        if len(images) != 1 or any(not m["vhost"]["image"] for m in machines):
+            parser.error("regressions require one shared guest image")
+        recipe = image_recipe(ROOT, images[0])
+        if args.suite:
+            suites = list(dict.fromkeys(args.suite))
+            for suite in suites:
+                load_suite_regression(ROOT, ROOT / machine, suite)
+        else:
+            suites = matching_suites(ROOT, [
+                {**m, "software": recipe.provides} for m in machines
+            ])
+        plan = {"image": recipe.identifier, "suites": suites}
+        print(json.dumps(plan), flush=True)
+        if args.dry_run or not suites:
+            return
+        options = []
+        if args.test_timeout is not None:
+            options = ["--test-timeout", str(args.test_timeout)]
+        output = Path(tempfile.mkdtemp(dir=ROOT / "build", prefix="test-"))
+        for suite in suites:
+            profile = load_suite_regression(ROOT, ROOT / machine, suite)
+            initialize(
+                ROOT,
+                sources(
+                    ROOT,
+                    files=[*profile.inputs, *profile.files.values()],
+                    topologies=[topology],
+                    runtime_only=True,
+                ),
+            )
+            subprocess.run([
+                "scripts/host/dev.sh", "python3", "-m",
+                "scripts.ci.run_regression", str(output / suite),
+                str(recipe.output_path(ROOT)), "--machine", machine.as_posix(),
+                "--suite", suite, *options,
+            ], cwd=ROOT, check=True)
         return
     machines = args.machine
     if not machines:

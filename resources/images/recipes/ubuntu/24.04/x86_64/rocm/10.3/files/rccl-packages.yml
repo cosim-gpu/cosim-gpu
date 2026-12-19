@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+rocm_packages:
+  - name: amdrocm-amdsmi10.3
+    sha256: 2bdb3fa91960670a4c40615448228e5191cf8bff2592fd5e20d917811c4f6d51
+  - name: amdrocm-rccl-dev10.3
+    sha256: ef9e77757f1b4adccf5126bea17662433f2a41812e5730d66b30ba4c02e509ae
+  - name: amdrocm-rccl-host10.3
+    sha256: 01f66b396bc0af3d7ee82210cdf0f1bbf4956d4844afa8495fc842ca2df1ef5f
+  - name: amdrocm-rccl10.3-gfx1250
+    sha256: 4c000b14b0cc4f1001d053f3c845ef9aa0e7d6a89f8da73334f574515f1cb03f

@@ -13,7 +13,7 @@ Role in a topology
 ------------------
 
 - A machine has exactly one vHost; its kind must use ``model: qemu``, and the repository ships only ``qemu-vhost``.
-- ``resources/vhosts/qemu.yaml`` declares ``qemu-vhost``: the command template renders with MiniJinja, binds the memory pool, exposes QMP and the serial console, gives every device its own PCIe root port at slots ``0x10`` to ``0x17`` (eight functions), and lets QEMU place disks in the remaining slots.
+- ``resources/vhosts/qemu.yaml`` declares ``qemu-vhost``: the command template renders with MiniJinja, binds the memory pool, exposes QMP and the serial console, allocates one PCIe root port per standalone device or shared switch at slots ``0x10`` to ``0x17`` (eight functions), and lets QEMU place disks in the remaining slots.
 - The kind declares ``max_devices: 64``; a machine may not exceed that number of devices.
 - The vHost starts only after every local device is ready and has handed over its lease; devices stop after the vHost has shut down.
 - Every vHost program must stay in the foreground, keep its resource users in its process group and keep inherited file descriptors open; QEMU ``-daemonize`` is rejected.
@@ -148,7 +148,7 @@ includes ``vhost``, ``machine``, ``pool``, ``ram``, ``guest_ranges``,
 - ``memory-backend-file`` (``share=on``, offset at the guest RAM offset) binding the pool;
 - a QMP Unix socket; a serial chardev with a logfile;
 - optional ``-cpu``, ``-display``, ``-monitor`` and ``-append``; ``-kernel`` and ``-initrd`` when the vHost has ``kernel``; ``-no-reboot`` when ``no_reboot`` is set;
-- one ``pcie-root-port`` and one ``vfio-user-pci`` client per device (with ``romfile`` when ``pci.rom`` is set);
+- one ``pcie-root-port`` per standalone device or shared switch, one ``vfio-user-pci`` client per device (with ``romfile`` when ``pci.rom`` is set);
 - ``virtio-scsi-pci`` when a SCSI disk exists; disks first become ``-blockdev`` file and format nodes, then map to ``virtio-blk-pci``, ``nvme``, ``scsi-hd`` or ``ide-hd`` by ``bus``, with ``bootindex=1`` on the boot disk;
 - ``vhost.args`` appended last.
 

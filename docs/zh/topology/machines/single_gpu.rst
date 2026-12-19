@@ -25,7 +25,7 @@ single-gpu 机器
      node1:
        vhost:
          use: vhost-x86
-         image: ubuntu/24.04/x86_64/rocm/7.0
+         image: ubuntu/24.04/x86_64
          root_bus: virtio
          cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices:
@@ -34,7 +34,7 @@ single-gpu 机器
      - {id: m0, use: node1}
 
 - 机器数量：1（``m0``\ ）；vHost 与设备都来自导入的模板。
-- ``node1`` 在 ``vhost-x86`` 基础上显式指定 ``ubuntu/24.04/x86_64/rocm/7.0`` 镜像与默认 ``mi300x``。
+- ``node1`` 选择 Ubuntu 24.04 x86_64，解析器根据 ``mi300x`` 的驱动需求选中 ROCm 7.0 镜像。
 
 硬件资源
 --------
@@ -121,7 +121,6 @@ single-gpu 机器
 - 客户机磁盘镜像约 55 GB，首次准备需要足够的磁盘空间。
 - PSP 与 SMU 未建模：不要设置 ``ip_block_mask`` 的第 3 位。
 - BIOS/IP discovery 路径未建模：客户机必须在 ``modprobe`` 前把 ``mi300.rom`` 写到 ``0xC0000``\ 。
-- YAML 适配器每个进程只启动一个 GPU（``--num-gpus=1``\ ），增加 GPU 需要增加设备条目，见 :doc:`gpu_8`\ 。
 - 启动客户机需要 KVM；运行会话需要 Linux glibc 与 ``setpriv``\ 。
 
 相关页面

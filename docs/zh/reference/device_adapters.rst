@@ -10,7 +10,7 @@
 适配器清单
 ----------
 
-仓库内置 QEMU 设备适配器；MI300X 后端配方复用通用模板适配器；host 侧只有一个 ``qemu-vhost`` 适配器。
+所有设备 kind 统一运行在通用 ``TemplateDevice`` 适配器之上（在 ``kinds`` 中通过 ``role: device`` 声明，或由设备配方声明）；host 侧只有一个 ``qemu-vhost`` 适配器。
 
 .. list-table::
    :header-rows: 1
@@ -23,27 +23,27 @@
      - 说明
    * - ``gem5-mi300x``
      - recipe
-     - gem5
+     - ``gem5``
      - ``gem5.opt`` + ``run.py`` 和设备配方
      - 日志标记，然后 vfio-user socket
-     - 一个进程一个 GPU
+     - 每进程一个 GPU
    * - ``qemu-device``
-     - built-in
-     - QEMU
+     - 在 ``resources/devices/pci/qemu-edu.yaml`` 中声明（``qmp: true``）
+     - ``qemu``
      - ``qemu-system-<arch>``
      - 可选日志标记，然后 socket，再 QMP
      - ``x-remote`` 与 ``x-vfio-user-server`` 导出一个 PCI 设备
    * - 模板设备
      - ``kinds`` 中声明，``role: device``
-     - ``gem5`` 或 ``qemu``
+     - 任意模拟器配方标识（如 ``gem5``、``qemu``、``rocjitsu``）
      - ``argv`` 或 ``command``
-     - 日志标记，然后 socket
+     - ``ready_log`` 和/或 ``qmp``，以及 vfio-user socket
      - ``runtime.argv`` 或 ``runtime.command`` 可覆盖任何设备的命令
 
 gem5-mi300x
 -----------
 
-``gpu/mi300x/gem5`` 配方声明 ``gem5-mi300x`` kind，通过通用命令模板为每个进程启动一个 GPU；配方固定 ``--num-gpus=1``，多 GPU 由多个设备进程实现。
+``gpu/mi300x/gem5`` 配方声明 ``gem5-mi300x`` kind，通过通用命令模板以每进程一个 GPU 的方式启动；配方固定传入 ``--num-gpus=1``，多张 gem5 GPU 需通过 ``count`` 启动多个独立设备进程。单进程多卡分组（``devices: N``）仅适用于声明了 ``requirements.max_devices`` 的后端（如 ``gpu/mi455x/rocjitsu``）。
 
 .. list-table::
    :header-rows: 1
@@ -120,18 +120,10 @@ qemu-device
      - 否
      - ``[]``
      - 追加到 QEMU 命令行末尾的参数
-   * - ``config``
-     - 否
-     - —
-     - 拒绝该字段；设备参数全部放在 ``args.device``
-   * - ``memory_regions``
-     - 否
-     - —
-     - 拒绝私有内存区域；需要私有内存时改用运行时命令模板
    * - ``ready_log``
      - 否
      - 无
-     - 可选的日志标记；设置后会追加为第一个探测
+     - 可选的日志标记；设置后会在 socket 与 QMP 探测前先等待该日志
 
 渲染出的命令：
 
@@ -149,7 +141,7 @@ qemu-device
 
 设备也可以通过 ``recipe: gpu/mi300x/gem5`` 直接选择后端，无需导入模板；配方格式见 :ref:`ref-simulator-device-recipes`。
 
-在 ``kinds`` 中声明 ``role: device`` 并提供 ``argv`` 或 ``command`` 即可接入自定义模型；两者互斥，且设备必须声明 ``ready_log``。``runtime.argv`` 或 ``runtime.command`` 可以覆盖任何设备的启动命令，此时同样要求 ``ready_log``。
+在 ``kinds`` 中声明 ``role: device`` 并提供 ``argv`` 或 ``command`` 即可接入自定义模型；两者互斥，且设备必须声明 ``ready_log`` 或 ``qmp: true``。``runtime.argv`` 或 ``runtime.command`` 可以覆盖任何设备的启动命令，并遵循相同的就绪探测要求。
 
 模板设备可用的上下文变量：
 
@@ -164,12 +156,16 @@ qemu-device
      - 所属机器标识符
    * - ``socket``
      - 设备提供给 host 的 vfio-user socket 路径
+   * - ``qmp``
+     - QMP 控制 socket 路径（启用 ``qmp: true`` 时使用）
    * - ``pool``
      - 整台机器的内存池文件路径
    * - ``ram``
      - 客户机内存区域（``offset``、``size``、``align``）
    * - ``regions``
      - 该设备的私有区域，按名称索引
+   * - ``devices``
+     - 实例内各卡的 ``id``、``socket``、``regions`` 与 ``pci``。
    * - ``guest_ranges``
      - 客户机物理地址区间，用于 ``--host-memory-ranges``
    * - ``args``
@@ -178,19 +174,21 @@ qemu-device
      - 可选的模拟器执行入口路径
    * - ``config``
      - 设备 ``config`` 路径
+   * - ``model_file``
+     - 可选的设备自有模型文件路径
    * - ``model``
-     - 设备模型，``gem5`` 或 ``qemu``
+     - 模拟器配方标识（如 ``gem5``、``qemu``、``rocjitsu``）
    * - ``run_dir``
      - 会话运行目录
    * - ``node_dir``
      - 该设备节点的工作目录
 
-``ready_log`` 与命令共享模板上下文。渲染结果必须是非空参数数组；未定义变量会报错。探测顺序为日志标记，然后 socket。
+``ready_log`` 与命令共享模板上下文。渲染结果必须是非空参数数组；未定义变量会报错。探测顺序为可选 ``ready_log`` 日志标记、vfio-user socket 存在、以及可选 QMP 协商（``qmp: true``）。
 
 vHost 适配器契约
 -----------------
 
-vHost kind 必须声明 ``role: vhost``、``model: qemu``，并提供 ``argv`` 或 ``command``；``max_devices`` 只对 vHost kind 生效（``qemu-vhost`` 为 64）。``qemu-vhost`` 的命令模板先为每个设备分配 PCIe root port，再挂载磁盘，最后追加 ``vhost.args``。
+vHost kind 必须声明 ``role: vhost``、``model: qemu``，并提供 ``argv`` 或 ``command``；其 ``max_devices`` 限制整机 PCI 端点数（``qemu-vhost`` 为 64）。设备 kind 的同名字段限制每实例端点数。``qemu-vhost`` 的命令模板先为每个独立端点或每组共享交换机的端点分配一个 PCIe root port，再挂载磁盘，最后追加 ``vhost.args``。
 
 vHost 模板可用的上下文变量：
 

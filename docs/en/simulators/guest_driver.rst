@@ -17,7 +17,7 @@ Image and Driver Prerequisites
 Kernel Command Line
 --------------------
 
-The sample vHost template ``resources/vhosts/qemu.yaml`` uses the following command line:
+Sample machine topologies such as ``resources/machines/single-gpu.yaml`` configure the following kernel command line:
 
 .. code-block:: text
 
@@ -45,7 +45,7 @@ Before ``modprobe``, run:
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
+   dd if="$COSIM_DEVICE_DIR/rom" of=/dev/mem bs=1k seek=768 count=128
 
 This writes the 128 KiB MI300X VBIOS to physical addresses ``0xC0000`` to ``0xDFFFF``, which ``AMDGPUDevice::readROM()`` in gem5 reads from shared guest memory. The explicit write is required because all five amdgpu BIOS discovery paths fail in co-simulation:
 

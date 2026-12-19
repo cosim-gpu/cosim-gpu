@@ -6,14 +6,27 @@
 多机拓扑
 ========
 
-多机拓扑就是在同一文档的 ``machines`` 列表里写多个机器条目，或对同一个条目使用 ``count`` 展开。多机仍然是"多台独立的单机"：每台机器有自己的主机、设备进程、内存池、运行子目录和磁盘 overlay，机器之间没有网络或互连模型。
+在 ``machines`` 列表中写入多个机器条目，或用 ``count`` 展开同一条目，就能定义多机拓扑。每台机器有自己的主机、设备进程、内存池、运行子目录和磁盘 overlay。
+
+首次多机验证可使用 rocjitsu 双机四卡示例。两台客户机运行在同一台宿主机上，
+各需 8 GiB 共享内存。它们共用单机双卡的镜像和设备模板。
+
+.. code-block:: bash
+
+   just build-all
+   just test-machine resources/clusters/mi455x-2x2.yaml
+
+RCCL 回归为客户机添加私有 virtio 以太网。每台客户机各运行两个 rank，
+四个 rank 共同计算 ``1 + 2 + 3 + 4 = 10``。查看各机的 ``console.log``，
+应同时看到机内 ``via P2P/IPC`` 和跨机 ``via NET/Socket`` 数据通道。
+直接运行 ``just run-topology`` 时不会添加这张测试网络。
 
 多机语义
 --------
 
 - 每台机器独立选择 vHost、镜像、设备列表和内存池大小。
 - 机器之间不互相等待：一台机器的主机以状态 0 退出只结束该机器，其他机器继续运行。
-- 机器之间没有 NIC、交换机、XGMI 或跨机器 DMA 模型；多节点网络的数据模型是独立的 SST 实验，见 :ref:`appendix-sst-and-placement`\ 。
+- 设备模拟器负责跨机通信。例如，``resources/clusters/ionic-2.yaml`` 通过 rocm-ernic 的 TCP manager/worker 连接两台机器上的 Ionic 网卡。独立的 SST 网络实验见 :ref:`appendix-sst-and-placement`。
 - ``placement.agent`` 字段会被解析并保存，但 ``cosim run`` 在创建资源前拒绝远端放置。
 
 count 展开
@@ -34,6 +47,10 @@ count 展开
      - 机器
      - 组成
      - 备注
+   * - ``mi455x-2x2.yaml``
+     - 2
+     - 每台 8 GiB RAM 和两张 MI455X
+     - 每台机器运行一个 rocjitsu 进程，RCCL 使用四个 rank
    * - ``cluster-4x8.yaml``
      - 4（``m0`` 到 ``m3``\ ）
      - 每台 32 GiB RAM + 8 × 8 GiB VRAM = 96 GiB 池

@@ -97,7 +97,10 @@ def select(index: dict, paths: list[str], requested="", full=False) -> dict:
             matched = {
                 name
                 for name, row in index.items()
-                if requested in row.get("images", ())
+                if any(
+                    image == requested or image.split("+", 1)[0] == requested
+                    for image in row.get("images", ())
+                )
             }
             if not matched:
                 raise ValueError(f"unknown regression or image: {requested}")

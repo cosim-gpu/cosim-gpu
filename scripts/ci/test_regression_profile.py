@@ -13,9 +13,13 @@ import yaml
 
 from resources.execution import inspect
 from resources.images.recipe import list_recipes, load_recipe
-from resources.regression import list_regressions
+from resources.regression import (
+    list_regressions, load_suite_regression, matching_suites,
+)
 from scripts.ci.run_regression import (
     Inputs,
+    cluster_environment,
+    guest_context,
     prepare,
     resolve_regression,
     runtime_environment,
@@ -88,6 +92,175 @@ def _expected_runtime_environment(profile, resolved):
 
 
 class RegressionProfileTests(unittest.TestCase):
+    def test_default_and_cluster_share_the_same_rocjitsu_node(self):
+        default = json.loads(subprocess.check_output(
+            ["just", "export", "json"], cwd=ROOT, text=True
+        ))
+        cluster = inspect(ROOT / "resources/clusters/mi455x-2x2.yaml")
+        self.assertEqual(len(default["machines"]), 1)
+        self.assertEqual(len(cluster["machines"]), 2)
+        for node in [*default["machines"], *cluster["machines"]]:
+            gpu, = node["devices"]
+            self.assertEqual(
+                (gpu["model"], len(gpu["devices"])), ("rocjitsu", 2)
+            )
+            self.assertIn("rccl", node["vhost"]["image"]["recipe"])
+        first, second = cluster_environment(cluster["machines"]).values()
+        self.assertEqual(first["COSIM_TEST_GPU_OFFSET"], "0")
+        self.assertEqual(second["COSIM_TEST_GPU_OFFSET"], "2")
+        self.assertEqual(second["COSIM_TEST_GPU_TOTAL"], "4")
+        self.assertEqual(first["COSIM_TEST_IP"], second["COSIM_TEST_ROOT_IP"])
+        self.assertNotEqual(first["COSIM_TEST_MAC"], second["COSIM_TEST_MAC"])
+
+    def test_rdma_requires_two_machines_even_with_two_local_nics(self):
+        guest = {"devices": [{"devices": [0, 1]}], "software": {"rdma"}}
+        self.assertNotIn("rdma", matching_suites(ROOT, [guest]))
+        self.assertIn("rdma", matching_suites(ROOT, [guest, guest]))
+
+    def test_rccl_selects_local_and_remote_collectives_independently(self):
+        def node(count, *software):
+            return {
+                "devices": [{
+                    "compute": {"isa": "test"}, "devices": list(range(count)),
+                }],
+                "software": set(software),
+            }
+
+        single = node(1, "rccl", "rdma")
+        many = node(8, "rccl")
+        self.assertNotIn("rccl", matching_suites(ROOT, [single]))
+        self.assertNotIn("rccl", matching_suites(ROOT, [node(8, "hip")]))
+        self.assertEqual(matching_suites(ROOT, [many]), ["rccl"])
+        self.assertEqual(matching_suites(ROOT, [many, many]), ["rccl"])
+        self.assertEqual(
+            matching_suites(ROOT, [single, single]), ["rccl", "rdma"]
+        )
+        pair = node(2, "rccl", "rdma")
+        self.assertEqual(
+            matching_suites(ROOT, [pair, pair]),
+            ["rccl", "rdma"],
+        )
+        self.assertEqual(
+            matching_suites(ROOT, [node(1, "hip", "rccl")]), ["hip"]
+        )
+        self.assertEqual(matching_suites(ROOT, [node(8, "hip")]), ["hip"])
+        self.assertEqual(
+            matching_suites(ROOT, [node(1, "hip"), node(1, "hip")]), ["hip"]
+        )
+        self.assertEqual(
+            matching_suites(ROOT, [node(2, "hip", "rccl")]), ["rccl"]
+        )
+        self.assertEqual(
+            matching_suites(
+                ROOT, [node(1, "hip", "rccl"), node(1, "hip", "rccl")]
+            ),
+            ["rccl"],
+        )
+
+    def test_isolated_guests_cannot_pass_a_pair_test(self):
+        with tempfile.TemporaryDirectory() as name:
+            session = Path(name)
+            machines = []
+            for mid in ("a", "b"):
+                machines.append({"id": mid, "devices": [{"id": "nic"}]})
+                nic = session / mid / "nic"
+                nic.mkdir(parents=True)
+                (nic / "guest.json").write_text(json.dumps({
+                    "endpoints": [{"type": "rdma", "domain": mid}]
+                }))
+            with self.assertRaisesRegex(ValueError, "no peer"):
+                guest_context({"machines": machines}, session)
+
+    def test_guest_context_allocates_unique_ports_for_multi_nic_pairs(self):
+        with tempfile.TemporaryDirectory() as name:
+            session = Path(name)
+            machines = [
+                {"id": mid, "devices": [{"id": "nic0"}, {"id": "nic1"}]}
+                for mid in ("m0", "m1")
+            ]
+            for mid in ("m0", "m1"):
+                for dev in ("nic0", "nic1"):
+                    path = session / mid / dev
+                    path.mkdir(parents=True)
+                    (path / "guest.json").write_text(json.dumps({
+                        "endpoints": [{
+                            "type": "rdma",
+                            "domain": "shared",
+                            "gid": f"fe80::{mid}:{dev}",
+                        }]
+                    }))
+            jobs = guest_context({"machines": machines}, session)
+            server_ports = [job["port"] for job in jobs["m0"]]
+            client_ports = [job["port"] for job in jobs["m1"]]
+            self.assertEqual(len(server_ports), 4)
+            self.assertEqual(len(set(server_ports)), 4)
+            self.assertEqual(server_ports, client_ports)
+            self.assertTrue(
+                all(job["host"] == "10.0.0.1" for job in jobs["m1"])
+            )
+
+    def test_load_suite_regression_works_without_profile_file(self):
+        profile = load_suite_regression(
+            ROOT, ROOT / "resources/clusters/ionic-2.yaml", "rdma"
+        )
+        self.assertEqual(profile.name, "rdma")
+        self.assertTrue(profile.network)
+        self.assertEqual(profile.min_machines, 2)
+
+    def test_wormhole_auto_selects_tt_kmd_image_and_ttsim_suite(self):
+        topology = inspect(ROOT / "resources/machines/ubuntu-wormhole.yaml")
+        machine = topology["machines"][0]
+        image_id = machine["vhost"]["image"]["recipe"]
+        self.assertEqual(image_id, "ubuntu/24.04/x86_64/tt-kmd/2.13.1-pre")
+        recipe = load_recipe(ROOT, image_id)
+        self.assertEqual(
+            matching_suites(ROOT, [{**machine, "software": recipe.provides}]),
+            ["ttsim"],
+        )
+
+    def test_runtime_overlay_applies_to_count_expanded_cluster(self):
+        launcher = _debug_launcher()
+        profile = load_suite_regression(
+            ROOT, ROOT / "resources/clusters/cluster-4x8.yaml", "rccl"
+        )
+        resolved = inspect(profile.machine, ROOT, launcher=launcher)
+        recipe = load_recipe(ROOT, "ubuntu/24.04/x86_64/rocm/7.0")
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            overlay_file = root / "runtime-overlay.yaml"
+            inputs = Inputs(
+                root / "out",
+                root / "assets",
+                launcher,
+                root / "qemu",
+                profile.name,
+                300,
+                300,
+            )
+            overlay_file.write_text(
+                yaml.safe_dump(
+                    runtime_overlay(
+                        inputs,
+                        root / "share",
+                        "qcow2",
+                        profile,
+                        resolved,
+                        recipe,
+                        root / "session",
+                    )
+                )
+            )
+            merged = inspect(
+                profile.machine,
+                ROOT,
+                launcher=launcher,
+                overlays=(overlay_file,),
+            )
+            self.assertEqual(
+                [m["id"] for m in merged["machines"]],
+                ["m0", "m1", "m2", "m3"],
+            )
+
     def test_preparation_records_selected_qemu_without_requiring_default(self):
         launcher = _debug_launcher()
         fixture_image = _discover_recipe_for_arch("x86_64")
@@ -128,7 +301,7 @@ class RegressionProfileTests(unittest.TestCase):
                                 "vhost": {
                                     "use": "vhost-x86",
                                     "accel": "tcg",
-                                    "image": fixture_image,
+                                    "image": fixture_image.rsplit("/", 2)[0],
                                 },
                             }
                         ],
@@ -176,6 +349,10 @@ class RegressionProfileTests(unittest.TestCase):
             ):
                 prepare(inputs)
             provenance = json.loads((output / "provenance.json").read_text())
+            selector = root / "resources/images/recipes" / fixture_image
+            self.assertIn(
+                str(selector.parents[1]), provenance["regression"]["files"]
+            )
             default = str(root / "build/qemu/qemu-system-x86_64")
             self.assertFalse(Path(default).exists())
             self.assertIn(str(qemu), provenance["binaries"])
@@ -221,7 +398,9 @@ class RegressionProfileTests(unittest.TestCase):
                     subprocess.run(
                         ["bash", "-n", str(profile.prepare)], check=True
                     )
-                env, unset, shutdown = runtime_environment(profile, resolved)
+                env, unset, shutdown = runtime_environment(
+                    profile, resolved["machines"]
+                )
                 expected = _expected_runtime_environment(profile, resolved)
                 self.assertEqual((env, unset, shutdown), expected)
                 for machine in resolved["machines"]:
@@ -245,12 +424,6 @@ class RegressionProfileTests(unittest.TestCase):
                     profile, resolved, recipe = resolve_regression(
                         regression_name, launcher
                     )
-                    default_memory = resolved["machines"][0]["vhost"]["memory"]
-                    default_cpus = resolved["machines"][0]["vhost"]["cpus"]
-                    expected_models = [
-                        device["model"]
-                        for device in resolved["machines"][0]["devices"]
-                    ]
                     inputs_default = Inputs(
                         output=directory,
                         assets=directory / "verified",
@@ -275,18 +448,11 @@ class RegressionProfileTests(unittest.TestCase):
                             )
                         )
                     )
-                    (resolved_default,) = inspect(
+                    defaults = inspect(
                         profile.machine,
                         launcher=launcher,
                         overlays=[*profile.overlays, overlay_default],
                     )["machines"]
-                    self.assertEqual(
-                        resolved_default["vhost"]["memory"], default_memory
-                    )
-                    self.assertEqual(
-                        resolved_default["vhost"]["cpus"], default_cpus
-                    )
-
                     inputs = Inputs(
                         output=directory,
                         assets=directory / "verified",
@@ -311,37 +477,44 @@ class RegressionProfileTests(unittest.TestCase):
                             )
                         )
                     )
-                    (resolved_override,) = inspect(
+                    overrides = inspect(
                         profile.machine,
                         launcher=launcher,
                         overlays=[*profile.overlays, overlay_file],
                     )["machines"]
-                    vhost = resolved_override["vhost"]
-                    self.assertIsNone(vhost["image"])
-                    self.assertEqual(vhost["memory"], 3 << 30)
-                    self.assertEqual(vhost["cpus"], 1)
-                    self.assertEqual(
-                        vhost["program"]["binary"], str(inputs.qemu)
-                    )
-                    (disk,) = vhost["disks"]
-                    self.assertEqual(disk["format"], "raw")
-                    self.assertEqual(
-                        disk["source"], str(inputs.assets / "disk")
-                    )
-                    self.assertEqual(
-                        [
-                            device["model"]
-                            for device in resolved_override["devices"]
-                        ],
-                        expected_models,
-                    )
-                    if recipe.kernel_file:
+                    for original, default, resolved_override in zip(
+                        resolved["machines"], defaults, overrides, strict=True
+                    ):
+                        for key in ("memory", "cpus"):
+                            self.assertEqual(
+                                original["vhost"][key], default["vhost"][key]
+                            )
+                        vhost = resolved_override["vhost"]
+                        self.assertIsNone(vhost["image"])
+                        self.assertEqual(vhost["memory"], 3 << 30)
+                        self.assertEqual(vhost["cpus"], 1)
                         self.assertEqual(
-                            vhost["boot"]["kernel"],
-                            str(inputs.assets / recipe.kernel_file),
+                            vhost["program"]["binary"], str(inputs.qemu)
                         )
-                    else:
-                        self.assertIsNone(vhost["boot"])
+                        (disk,) = vhost["disks"]
+                        self.assertEqual(disk["format"], "raw")
+                        self.assertEqual(
+                            disk["source"], str(inputs.assets / "disk")
+                        )
+                        self.assertEqual(
+                            [
+                                device["model"]
+                                for device in resolved_override["devices"]
+                            ],
+                            [device["model"] for device in original["devices"]],
+                        )
+                        if recipe.kernel_file:
+                            self.assertEqual(
+                                vhost["boot"]["kernel"],
+                                str(inputs.assets / recipe.kernel_file),
+                            )
+                        else:
+                            self.assertIsNone(vhost["boot"])
 
 
 if __name__ == "__main__":

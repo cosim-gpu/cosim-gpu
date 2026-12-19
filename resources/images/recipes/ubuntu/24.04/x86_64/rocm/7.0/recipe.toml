@@ -2,6 +2,9 @@
 
 schema = 2
 
+[software]
+provides = ["amdgpu/gfx942", "hip", "rccl"]
+
 [base]
 url = "https://cloud-images.ubuntu.com/releases/noble/release-20260826/ubuntu-24.04-server-cloudimg-amd64.img"
 sha256 = "d0fe84bb5f80853425fa6be28e2c106f30104c3cfe8611933f2e65c9b63f0e30"
@@ -9,7 +12,7 @@ format = "qcow2"
 
 [provision]
 image_name = "cosim-rocm7-0"
-disk_size = "56000M"
+disk_size = "24000M"
 disk_format = "qcow2"
 cpus = 4
 memory_mb = 8192
@@ -23,12 +26,12 @@ playbook = "provision.yml"
 kernel_release = "6.8.0-124-generic"
 rocm_distribution = "noble"
 amdgpu_dkms_version = "1:6.14.14.30100000-2204008.24.04"
-pytorch_index_url = "https://download.pytorch.org/whl/rocm6.0"
 
 [provision.files]
 disable_periodic_apt = "resources/images/tasks/disable-periodic-apt.yml"
 serial_console = "resources/images/tasks/serial-console.yml"
 defer_drivers = "resources/images/tasks/defer-drivers.yml"
+rccl = "resources/images/tasks/rccl.yml"
 
 [result]
 kernel = "kernel"
@@ -44,10 +47,6 @@ guest_path = "/home/gem5/image-packages.tsv"
 [[result.files]]
 name = "kernel-release"
 guest_path = "/home/gem5/kernel-release"
-
-[[result.files]]
-name = "python-packages.json"
-guest_path = "/home/gem5/python-packages.json"
 
 [[result.files]]
 name = "amdgpu-module.txt"

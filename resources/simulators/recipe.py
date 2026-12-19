@@ -27,10 +27,10 @@ def relative(value: str) -> PurePosixPath:
     return path
 
 
-def _elf_dynamic(path: Path) -> tuple[list[str], list[str]]:
+def _elf_dynamic(path: Path) -> tuple[list[str], list[str], list[str]]:
     with path.open("rb") as stream:
         if stream.read(4) != b"\x7fELF":
-            return [], []
+            return [], [], []
     readelf = shutil.which("readelf")
     if readelf is None:
         raise RuntimeError(
@@ -42,55 +42,134 @@ def _elf_dynamic(path: Path) -> tuple[list[str], list[str]]:
         text=True,
     )
     needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", text)
+    rpaths: list[str] = []
+    for entry in re.findall(
+        r"\(RPATH\)\s+Library rpath:\s+\[([^\]]+)\]",
+        text,
+    ):
+        rpaths.extend(part for part in entry.split(":") if part)
     runpaths: list[str] = []
     for entry in re.findall(
-        r"\((?:RUNPATH|RPATH)\)\s+Library (?:runpath|rpath):\s+\[([^\]]+)\]",
+        r"\(RUNPATH\)\s+Library runpath:\s+\[([^\]]+)\]",
         text,
     ):
         runpaths.extend(part for part in entry.split(":") if part)
-    return needed, runpaths
+    return needed, rpaths, runpaths
+
+
+def _expand_origin(value: str, origin: Path, output: Path) -> Path:
+    expanded = value.replace("${ORIGIN}", str(origin)).replace(
+        "$ORIGIN", str(origin)
+    )
+    path = Path(expanded)
+    if not path.is_absolute():
+        path = output / path
+    return Path(os.path.normpath(path))
+
+
+def _expand_search_dirs(
+    entries: list[str], origin: Path, output: Path
+) -> tuple[Path, ...]:
+    search_dirs: list[Path] = []
+    for raw in entries:
+        directory = _expand_origin(raw, origin, output)
+        try:
+            resolved_dir = directory.resolve()
+        except OSError:
+            continue
+        if (
+            resolved_dir.is_relative_to(output)
+            and resolved_dir.is_dir()
+            and resolved_dir not in search_dirs
+        ):
+            search_dirs.append(resolved_dir)
+    return tuple(search_dirs)
 
 
 def output_shared_libraries(output: Path, paths) -> dict[str, Path]:
     """Discover private ELF shared libraries inside the simulator build output."""
     output = output.resolve()
-    pending = list(paths)
-    visited: set[Path] = set()
+    pending: list[tuple[Path, tuple[Path, ...]]] = [
+        (path, ()) for path in paths
+    ]
+    visited: set[tuple[Path, tuple[Path, ...]]] = set()
     discovered: dict[str, Path] = {}
     while pending:
-        current = pending.pop(0)
+        current, inherited_rpaths = pending.pop(0)
         resolved = current.resolve()
-        if resolved in visited or not resolved.is_file():
+        state = (current, inherited_rpaths)
+        if state in visited or not resolved.is_file():
             continue
-        visited.add(resolved)
-        needed, runpaths = _elf_dynamic(resolved)
-        if not needed or not runpaths:
+        visited.add(state)
+        needed, rpaths, runpaths = _elf_dynamic(resolved)
+        if not needed:
             continue
-        origins = [current.parent]
+        # Per ld.so(8), DT_RUNPATH suppresses both the object's own DT_RPATH
+        # and any inherited DT_RPATH for direct DT_NEEDED lookups, while
+        # inherited DT_RPATH still propagates to transitive dependencies
+        # that do not set DT_RUNPATH.
+        own_rpaths = (
+            ()
+            if runpaths
+            else _expand_search_dirs(rpaths, current.parent, output)
+        )
+        own_runpaths = _expand_search_dirs(runpaths, current.parent, output)
+        child_rpaths = tuple(dict.fromkeys([*own_rpaths, *inherited_rpaths]))
+        search_dirs = list(own_runpaths) if runpaths else list(child_rpaths)
+
+        # Cross-directory symlinks are flattened to regular files at current's
+        # relative path in packaged artifacts, so $ORIGIN resolves against
+        # current.parent at runtime. Reject libraries that rely on target
+        # directory $ORIGIN expansion for output-local dependencies.
+        target_only_dirs: list[Path] = []
         if resolved.parent != current.parent:
-            origins.append(resolved.parent)
-        search_dirs: list[Path] = []
-        for raw in runpaths:
-            for origin in origins:
-                expanded = raw.replace("${ORIGIN}", str(origin)).replace(
-                    "$ORIGIN", str(origin)
+            target_rpaths = (
+                ()
+                if runpaths
+                else _expand_search_dirs(rpaths, resolved.parent, output)
+            )
+            target_runpaths = _expand_search_dirs(
+                runpaths, resolved.parent, output
+            )
+            target_only_dirs = [
+                directory
+                for directory in dict.fromkeys(
+                    [*target_rpaths, *target_runpaths]
                 )
-                directory = Path(expanded)
-                if not directory.is_absolute():
-                    directory = output / directory
-                try:
-                    resolved_dir = directory.resolve()
-                except OSError:
-                    continue
-                if (
-                    resolved_dir.is_relative_to(output)
-                    and resolved_dir.is_dir()
-                    and resolved_dir not in search_dirs
-                ):
-                    search_dirs.append(resolved_dir)
+                if directory not in search_dirs
+            ]
+
         for soname in needed:
             if "/" in soname:
+                candidate = _expand_origin(soname, current.parent, output)
+                if candidate.is_file():
+                    if candidate.resolve().is_relative_to(output):
+                        source = (
+                            candidate
+                            if candidate.is_relative_to(output)
+                            else candidate.resolve()
+                        )
+                        key = source.relative_to(output).as_posix()
+                        if key not in discovered:
+                            discovered[key] = candidate
+                        pending.append((candidate, child_rpaths))
+                elif resolved.parent != current.parent and (
+                    "$ORIGIN" in soname or "${ORIGIN}" in soname
+                ):
+                    target_candidate = _expand_origin(
+                        soname, resolved.parent, output
+                    )
+                    if (
+                        target_candidate.is_file()
+                        and target_candidate.resolve().is_relative_to(output)
+                    ):
+                        raise ValueError(
+                            "cross-directory symlink breaks $ORIGIN resolution "
+                            f"after packaging: {current} -> {resolved} needs "
+                            f"{soname} ({target_candidate})"
+                        )
                 continue
+            found = False
             for directory in search_dirs:
                 candidate = directory / soname
                 if candidate.is_file():
@@ -98,8 +177,21 @@ def output_shared_libraries(output: Path, paths) -> dict[str, Path]:
                         key = candidate.relative_to(output).as_posix()
                         if key not in discovered:
                             discovered[key] = candidate
-                            pending.append(candidate)
+                        pending.append((candidate, child_rpaths))
+                    found = True
                     break
+            if not found and target_only_dirs:
+                for directory in target_only_dirs:
+                    candidate = directory / soname
+                    if (
+                        candidate.is_file()
+                        and candidate.resolve().is_relative_to(output)
+                    ):
+                        raise ValueError(
+                            "cross-directory symlink breaks $ORIGIN resolution "
+                            f"after packaging: {current} -> {resolved} needs "
+                            f"{soname} from {directory}"
+                        )
     return dict(sorted(discovered.items()))
 
 

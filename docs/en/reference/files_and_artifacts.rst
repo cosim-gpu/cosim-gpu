@@ -191,7 +191,7 @@ gem5 configuration, Python components and QEMU interface
      - Purpose
    * - ``resources/devices/gpu/mi300x/gem5.py``
      - MI300X assembly module loaded by the generic gem5 entry
-   * - ``src/python/third_party/gem5/components/devices/gpus/amdgpu.py``
+   * - ``third_party/gem5/src/python/gem5/components/devices/gpus/amdgpu.py``
      - MI300X device definition
    * - ``third_party/qemu/hw/remote/vfio-user-obj.c``
      - QEMU device-side vfio-user object implementation
@@ -228,7 +228,7 @@ Path-related environment variables
      - set to ``1`` by ``scripts/host/dev.sh``
    * - ``GPU_APP_BUILD_IMAGE``
      - build image for guest GPU test programs
-     - ``ghcr.io/third_party/gem5/gpu-fs:latest``
+     - ``ghcr.io/gem5/gpu-fs:latest``
 
 Sources and maintenance
 -----------------------
@@ -248,7 +248,7 @@ Verify with:
 .. code-block:: bash
 
    just --list
-   just build-status
+   just build-all --machine resources/machines/single-gpu.yaml --dry-run
    just run-topology resources/machines/single-gpu.yaml --dry-run
 
 Related pages

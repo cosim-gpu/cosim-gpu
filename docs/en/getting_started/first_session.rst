@@ -5,27 +5,22 @@
 First session
 =============
 
-This page starts the first co-simulation session with the ``single-gpu``
-machine whose vHost selects ``ubuntu/24.04/x86_64/rocm/7.0``, connects to the guest console
-and shuts the session down cleanly.
+The default ``mi455x-pair`` topology starts one QEMU guest and one rocjitsu
+process modeling two MI455X GPUs.
 
 Prerequisites
 -------------
 
-- The steps in :doc:`install` have run and
-  ``build/rocm-local-installed/disk`` plus
-  ``build/rocm-local-installed/kernel`` exist;
-- ``/dev/kvm`` is accessible on the Linux host;
-- the guest assets are ready, see :doc:`guest_image`;
-- the host has room for the session memory pool (about 24 GiB for the
-  standard ``single-gpu`` machine).
+- Complete ``just build-all`` in :doc:`install` and run ``just check-topology --assets``.
+- Provide access to ``/dev/kvm`` and space for an 8 GiB shared memory pool on Linux.
+- The guest boots its kernel from the ``ubuntu/24.04/x86_64/rocm/10.3+hip+rccl`` disk.
 
 Launch the session
 ------------------
 
 .. code-block:: bash
 
-   just run-topology resources/machines/single-gpu.yaml \
+   just run-topology
 
 
 The recipe calls the Rust ``cosim`` launcher, loads the topology and vHost,
@@ -43,11 +38,12 @@ What the session does
 3. Create the session directory and write its manifest, plan and options.
 4. Create the shared memory pool, reserve capacity and prepare a qcow2
    overlay for the root disk.
-5. Start the gem5 MI300X device process and wait for its vfio-user socket
-   and listening marker.
-6. Start the host QEMU, complete the QMP handshake and boot the guest from
-   the direct kernel.
-7. After boot, run ``resources/devices/gpu/mi300x/initialize.sh`` (automatically staged and run by the regression runner) to write the ROM and load ``amdgpu``.
+5. Start rocjitsu and wait for both vfio-user sockets.
+6. Start QEMU with both GPUs on a shared PCIe switch, complete the QMP
+   handshake and boot the guest.
+7. During regression, ``just test-machine`` stages the MI455X initialization
+   script and firmware over 9p and loads ``amdgpu``. Interactive sessions
+   require separate driver initialization.
 
 .. note::
 
@@ -95,7 +91,7 @@ to pin it:
      - Memory pool regions for the machine
    * - ``m0/serial.sock``, ``m0/vhost/serial.log``
      - Guest serial socket and log
-   * - ``m0/vhost/output.log``, ``m0/mi300x-0/output.log``
+   * - ``m0/vhost/output.log``, ``m0/gpu/output.log``
      - Output logs of the host and device processes
 
 Shut down the session

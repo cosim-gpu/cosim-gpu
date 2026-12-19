@@ -73,7 +73,7 @@ The same ``vhost`` mapping owns its operating-system inputs:
      - Meaning
    * - ``image``
      - optional recipe identifier
-     - Five-component path relative to ``resources/images/recipes``.
+     - OS selector ``distribution/release/architecture``, or a full five-component recipe path relative to ``resources/images/recipes``.
    * - ``kernel``
      - optional path
      - Kernel for direct boot when no image recipe is selected.
@@ -112,11 +112,15 @@ both values to be false.
 Device fields
 -------------
 
-A device may use ``id``, ``use``, ``kind``, ``count``, ``recipe``, ``host_arch``, ``entry``, ``config``,
+A device may use ``id``, ``use``, ``kind``, ``count``, ``devices``, ``recipe``, ``host_arch``, ``entry``, ``config``,
 ``ready_log``, ``runtime``, ``memory_regions``, ``pci``, ``args`` and
 ``guest_hints``. Adapter-specific requirements are documented in
 :doc:`device_adapters`. A ``guest_hints.cmdline`` value requires the owning
 vHost to select ``image`` or ``kernel``.
+
+Each entry is a simulator instance: ``devices`` selects cards per instance and
+``count`` repeats instances. Both default to one. Each card has its own identifier,
+socket and memory regions; the backend recipe owns group limits and socket naming.
 
 Paths and limits
 ----------------

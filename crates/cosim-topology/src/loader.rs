@@ -90,10 +90,7 @@ pub fn load_with_overlays(
                 .get("id")
                 .and_then(Value::as_str)
                 .context("overlay machine requires id")?;
-            let target = expanded
-                .iter_mut()
-                .find(|machine| machine.get("id").and_then(Value::as_str) == Some(id))
-                .with_context(|| format!("overlay references unknown machine {id}"))?;
+            let target = overlay_target(&mut expanded, id)?;
             merge_machine(target, overlay)?;
         }
         let specs = expanded
@@ -107,6 +104,7 @@ pub fn load_with_overlays(
             .collect::<Result<Vec<_>>>()?;
         let kinds = Kinds::new(std::mem::take(&mut loader.kinds))?;
         let mut topology = resolve::topology(source.clone(), specs, &kinds)?;
+        crate::recipe::select_images(&mut topology, &loader.workspace, &mut loader.loaded)?;
         topology.inputs = loader.loaded.iter().cloned().collect();
         Ok(topology)
     };
@@ -329,6 +327,54 @@ impl Loader {
     }
 }
 
+/// Finds the overlay target by `id`, expanding a `count`-bearing machine
+/// declaration on demand when the overlay targets one of its expanded IDs.
+fn overlay_target<'a>(expanded: &'a mut Vec<Value>, id: &str) -> Result<&'a mut Value> {
+    if let Some(index) = expanded
+        .iter()
+        .position(|machine| machine.get("id").and_then(Value::as_str) == Some(id))
+    {
+        return Ok(&mut expanded[index]);
+    }
+    let matched = expanded.iter().enumerate().find_map(|(index, machine)| {
+        let base_id = machine.get("id").and_then(Value::as_str)?;
+        let count = machine.get("count").and_then(Value::as_u64)?;
+        if count <= 1 || count > crate::resolve::MAX_MACHINES as u64 {
+            return None;
+        }
+        let suffix = id.strip_prefix(base_id)?;
+        let ordinal: u64 = suffix.parse().ok()?;
+        (ordinal < count && format!("{base_id}{ordinal}") == id).then_some((index, count as usize))
+    });
+    let Some((index, count)) = matched else {
+        bail!("overlay references unknown machine {id}");
+    };
+    let template = expanded.remove(index);
+    let base_id = template
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut instances = Vec::with_capacity(count);
+    for ordinal in 0..count {
+        let mut instance = template.clone();
+        if let Some(obj) = instance.as_object_mut() {
+            obj.insert(
+                "id".to_owned(),
+                Value::String(format!("{base_id}{ordinal}")),
+            );
+            obj.remove("count");
+        }
+        instances.push(instance);
+    }
+    expanded.splice(index..index, instances);
+    let pos = expanded
+        .iter()
+        .position(|machine| machine.get("id").and_then(Value::as_str) == Some(id))
+        .expect("expanded machine instance must exist");
+    Ok(&mut expanded[pos])
+}
+
 /// Merges an override machine layer onto an expanded base machine.
 ///
 /// Device entries matching an existing device by `id` or unique `use` merge
@@ -337,47 +383,60 @@ fn merge_machine(base: &mut Value, mut overlay: Value) -> Result<()> {
     let overlay_obj = overlay
         .as_object_mut()
         .context("override machine must be a mapping")?;
-    if let Some(Value::Array(overlay_devices)) = overlay_obj.remove("devices") {
+    if let Some(overlay_devices) = overlay_obj.remove("devices") {
+        let overlay_devices = match overlay_devices {
+            Value::Array(devices) => devices,
+            _ => bail!("override machine devices must be a list"),
+        };
         let base_obj = base
             .as_object_mut()
             .context("base machine must be a mapping")?;
-        if let Some(Value::Array(base_devices)) = base_obj.get_mut("devices") {
-            let mut matched_all = !overlay_devices.is_empty();
-            let mut targets = Vec::with_capacity(overlay_devices.len());
-            for entry in &overlay_devices {
-                let key = entry
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(|v| ("id", v))
-                    .or_else(|| entry.get("use").and_then(Value::as_str).map(|v| ("use", v)));
-                let found = key.and_then(|(field, value)| {
-                    let indices: Vec<usize> = base_devices
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, item)| item.get(field).and_then(Value::as_str) == Some(value))
-                        .map(|(index, _)| index)
-                        .collect();
-                    match indices.as_slice() {
-                        [index] => Some(*index),
-                        _ => None,
+        match base_obj.get_mut("devices") {
+            Some(Value::Array(base_devices)) => {
+                let mut matched_all = !overlay_devices.is_empty();
+                let mut targets = Vec::with_capacity(overlay_devices.len());
+                let mut seen = BTreeSet::new();
+                for entry in &overlay_devices {
+                    let key = entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(|v| ("id", v))
+                        .or_else(|| entry.get("use").and_then(Value::as_str).map(|v| ("use", v)));
+                    let found = key.and_then(|(field, value)| {
+                        let indices: Vec<usize> = base_devices
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, item)| {
+                                item.get(field).and_then(Value::as_str) == Some(value)
+                            })
+                            .map(|(index, _)| index)
+                            .collect();
+                        match indices.as_slice() {
+                            [index] => Some(*index),
+                            _ => None,
+                        }
+                    });
+                    if let Some(index) = found
+                        && seen.insert(index)
+                    {
+                        targets.push(index);
+                    } else {
+                        matched_all = false;
+                        break;
                     }
-                });
-                if let Some(index) = found {
-                    targets.push(index);
+                }
+                if matched_all {
+                    for (index, entry) in targets.into_iter().zip(overlay_devices) {
+                        merge(&mut base_devices[index], entry);
+                    }
                 } else {
-                    matched_all = false;
-                    break;
+                    *base_devices = overlay_devices;
                 }
             }
-            if matched_all {
-                for (index, entry) in targets.into_iter().zip(overlay_devices) {
-                    merge(&mut base_devices[index], entry);
-                }
-            } else {
-                *base_devices = overlay_devices;
+            Some(Value::Null) | None => {
+                base_obj.insert("devices".to_owned(), Value::Array(overlay_devices));
             }
-        } else {
-            base_obj.insert("devices".to_owned(), Value::Array(overlay_devices));
+            Some(_) => bail!("base machine devices must be a list"),
         }
     }
     merge(base, overlay);
@@ -432,12 +491,21 @@ fn resolve_paths(value: &mut Value, workspace: &Path) -> Result<()> {
         "/config",
         "/model_file",
         "/pci/rom",
+        "/guest/initialize",
         "/kernel",
         "/initrd",
     ] {
         if let Some(path) = value.pointer_mut(pointer)
             && !path.is_null()
         {
+            absolute(path, workspace)?;
+        }
+    }
+    if let Some(guest_files) = value
+        .pointer_mut("/guest/files")
+        .and_then(Value::as_object_mut)
+    {
+        for path in guest_files.values_mut() {
             absolute(path, workspace)?;
         }
     }

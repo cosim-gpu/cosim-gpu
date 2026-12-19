@@ -2,7 +2,7 @@
 
 //! Device recipes compose device identity, backend defaults and simulator inputs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -46,7 +46,147 @@ struct RawImageRecipe {
     schema: u32,
     provision: RawImageProvision,
     #[serde(default)]
+    software: ImageSoftware,
+    #[serde(default)]
+    components: BTreeMap<String, ImageComponent>,
+    #[serde(default)]
     result: RawImageResult,
+}
+
+#[derive(Default, Deserialize)]
+struct ImageSoftware {
+    #[serde(default)]
+    provides: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct ImageComponent {
+    requires: BTreeSet<String>,
+    #[serde(default)]
+    min_gpus: usize,
+}
+
+impl RawImageRecipe {
+    fn select(&self, required: &BTreeSet<String>, gpus: usize) -> Option<BTreeSet<&str>> {
+        let mut selected = BTreeSet::new();
+        let mut available = self.software.provides.clone();
+        for capability in required {
+            if !self.components.contains_key(capability) {
+                available.insert(capability.clone());
+            }
+        }
+        let mut covered = self.software.provides.clone();
+        loop {
+            let before = selected.len();
+            for (name, component) in &self.components {
+                if gpus >= component.min_gpus
+                    && component.requires.is_subset(&available)
+                    && selected.insert(name.as_str())
+                {
+                    covered.extend(component.requires.iter().cloned());
+                    covered.insert(name.clone());
+                    available.insert(name.clone());
+                }
+            }
+            if selected.len() == before {
+                return required.is_subset(&covered).then_some(selected);
+            }
+        }
+    }
+}
+
+// A bundle can add named provisioning tasks to the same five-part base recipe.
+fn image_base(identifier: &str) -> Result<&str> {
+    if let Some((base, _)) = identifier.split_once('+') {
+        relative(base, 5).context("image recipe id")?;
+        Ok(base)
+    } else {
+        Ok(identifier)
+    }
+}
+
+/// Selects a workspace image for the devices attached to each resolved machine.
+pub(crate) fn select_images(
+    topology: &mut crate::model::Topology,
+    workspace: &Path,
+    inputs: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    let root = workspace.join("resources/images/recipes");
+    for machine in &mut topology.machines {
+        let Some(image) = &mut machine.vhost.image else {
+            continue;
+        };
+        let required: BTreeSet<_> = machine
+            .devices
+            .iter()
+            .flat_map(|device| device.guest.software.iter().cloned())
+            .collect();
+        let gpus = machine
+            .devices
+            .iter()
+            .filter(|device| device.compute.isa.is_some())
+            .map(|device| device.devices.len())
+            .sum();
+        let selector = image_base(&image.recipe)?;
+        let depth = selector.split('/').count();
+        if depth == 5 && required.is_empty() && selector == image.recipe {
+            continue;
+        }
+        let mut dirs = vec![root.join(selector)];
+        // Track every searched directory so newly added recipes invalidate the plan.
+        for _ in depth..5 {
+            let mut children = Vec::new();
+            for dir in dirs {
+                for entry in fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
+                    let path = entry?.path();
+                    if path.is_dir() {
+                        children.push(path);
+                    }
+                }
+                inputs.insert(dir);
+            }
+            dirs = children;
+        }
+        let mut matches = Vec::new();
+        for dir in dirs {
+            let path = dir.join("recipe.toml");
+            if depth != 5 {
+                inputs.insert(dir.clone());
+                if !path.is_file() {
+                    continue;
+                }
+            }
+            let recipe: RawImageRecipe = read(&root, &path)?;
+            inputs.insert(path);
+            if let Some(components) = recipe.select(&required, gpus) {
+                let mut id = dir.strip_prefix(&root)?.to_string_lossy().into_owned();
+                for component in components {
+                    ensure!(
+                        !component.is_empty()
+                            && component
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+                        "invalid image component {component:?}"
+                    );
+                    id.push('+');
+                    id.push_str(component);
+                }
+                if selector == image.recipe || image.recipe == id {
+                    matches.push(id);
+                }
+            }
+        }
+        matches.sort();
+        ensure!(
+            matches.len() == 1,
+            "machine {}: image {selector} requires {:?}; expected one matching recipe, found {:?}",
+            machine.id,
+            required,
+            matches
+        );
+        image.recipe = matches.remove(0);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -69,7 +209,8 @@ struct RawImageResultFile {
 /// Reads the runtime bundle contract of an image recipe without invoking Python.
 pub fn load_image_recipe(workspace: &Path, identifier: &str) -> Result<ImageSpec> {
     let rel = relative(identifier, 5).context("image recipe id")?;
-    let parts: Vec<&str> = identifier.split('/').collect();
+    let base = image_base(identifier)?;
+    let parts: Vec<&str> = base.split('/').collect();
     let (distribution, release, architecture, software, software_release) =
         (parts[0], parts[1], parts[2], parts[3], parts[4]);
     ensure!(
@@ -77,7 +218,7 @@ pub fn load_image_recipe(workspace: &Path, identifier: &str) -> Result<ImageSpec
         "unsupported image recipe architecture: {architecture}"
     );
     let root = workspace.join("resources/images/recipes");
-    let recipe_file = root.join(&rel).join("recipe.toml");
+    let recipe_file = root.join(relative(base, 5)?).join("recipe.toml");
     let raw: RawImageRecipe = read(&root, &recipe_file)?;
     ensure!(
         raw.schema == 2,
@@ -125,6 +266,8 @@ struct Identity {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawDeviceGuest {
+    #[serde(default)]
+    software: Vec<String>,
     initialize: Option<String>,
     #[serde(default)]
     files: BTreeMap<String, String>,
@@ -151,11 +294,13 @@ pub(crate) struct Backend {
 #[serde(deny_unknown_fields)]
 struct BackendRuntime {
     command: String,
+    socket: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Requirements {
+    max_devices: Option<usize>,
     memory_map: bool,
     regions: BTreeMap<String, Region>,
 }
@@ -170,6 +315,7 @@ struct Region {
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 enum Parameter {
     Integer { default: u64, min: u64, max: u64 },
+    String { default: String },
     StringList { default: Vec<String> },
 }
 
@@ -177,6 +323,7 @@ impl Parameter {
     fn default_value(&self) -> Value {
         match self {
             Self::Integer { default, .. } => json!(default),
+            Self::String { default } => json!(default),
             Self::StringList { default } => json!(default),
         }
     }
@@ -186,6 +333,7 @@ impl Parameter {
             Self::Integer { min, max, .. } => {
                 value.as_u64().is_some_and(|n| (*min..=*max).contains(&n))
             }
+            Self::String { .. } => value.is_string(),
             Self::StringList { .. } => value
                 .as_array()
                 .is_some_and(|items| items.iter().all(Value::is_string)),
@@ -375,6 +523,7 @@ pub(crate) fn expand(
         guest_files.insert(name.clone(), resolved);
     }
     let expected_guest = serde_json::to_value(&crate::model::DeviceGuest {
+        software: identity.guest.software,
         initialize,
         files: guest_files,
         unset: identity.guest.unset,
@@ -382,6 +531,7 @@ pub(crate) fn expand(
     let expected_compute = serde_json::to_value(&identity.compute)?;
     let expected_shutdown = serde_json::to_value(simulator.runtime.shutdown)?;
     let mut base = json!({"kind": backend.kind, "entry": entry, "config": config, "model_file": model_file, "checks": expected_checks.clone(), "ready_log": backend.ready_log,
+        "socket": backend.runtime.socket,
         "compute": expected_compute.clone(), "guest": expected_guest.clone(), "shutdown": expected_shutdown.clone(),
         "runtime": {"binary": launch_binary, "env": {"COSIM_SIMULATOR_BINARY": binary}}, "args": defaults, "pci": identity.pci});
     merge(&mut base, backend.defaults);
@@ -391,6 +541,10 @@ pub(crate) fn expand(
             && base.get("config") == Some(&json!(config))
             && base.get("model_file") == Some(&json!(model_file)),
         "recipe entry and model configuration cannot be replaced"
+    );
+    ensure!(
+        base.get("socket") == Some(&json!(backend.runtime.socket)),
+        "recipe socket mapping cannot be replaced"
     );
     ensure!(
         base.get("checks") == Some(&expected_checks),
@@ -481,7 +635,7 @@ pub(crate) fn expand(
         model,
         argv: Vec::new(),
         command: Some(command),
-        max_devices: None,
+        max_devices: backend.requirements.max_devices,
         qmp: false,
     };
     *value = base;

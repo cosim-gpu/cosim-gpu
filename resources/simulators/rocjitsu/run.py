@@ -11,11 +11,36 @@ import tomllib
 import yaml
 
 
+def local_fabric(base_id, count):
+    """One rocjitsu node and one switch for the sibling VFIO endpoints."""
+    gpus = []
+    endpoints = [{"id": "if_sw", "kind": "switch"}]
+    links = []
+    for i in range(count):
+        name = f"g{i}"
+        gpus.append({
+            "id": name, "gpu_id": base_id + i, "unique_id": base_id + i,
+            "location_id": (3 + i) << 8, "drm_render_minor": 128 + i,
+        })
+        endpoints.append({"id": f"if_{name}", "kind": "gpu", "gpu": name})
+        links.append({
+            "src": f"if_{name}",
+            "dst": "if_sw",
+            "link_class": "infinity_fabric",
+        })
+    return {
+        "nodes": [{"id": "node0", "gpus": gpus}],
+        "endpoints": endpoints,
+        "links": links,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-config", type=Path, required=True)
-    parser.add_argument("--vfio-socket", required=True)
+    parser.add_argument("--vfio-socket", nargs="+", required=True)
     parser.add_argument("--output-config", type=Path, required=True)
+    parser.add_argument("--extra", nargs=argparse.REMAINDER, default=[])
     args = parser.parse_args()
 
     config = args.model_config.resolve()
@@ -25,7 +50,19 @@ def main():
     model = config.with_name(document["recipe"]["model"])
     profile = yaml.safe_load(model.read_text())
     identity = tomllib.loads(config.with_name("device.toml").read_text())["pci"]
-    device = profile["vm"]["gpu"]["device"]
+    gpu = profile["vm"]["gpu"]
+    device = gpu["device"]
+    if len(args.vfio_socket) > 1:
+        # Expose the full guest VRAM limit through the BAR for peer access.
+        gpu["pci"] = {"vram_aperture_bytes": 1 << 30}
+        profile["system"] = local_fabric(
+            device["gpu_id"], len(args.vfio_socket)
+        )
+        profile.update(
+            num_threads=1,
+            cpu_dispatch_threads=1,
+            async_helper_threads=0,
+        )
     for name in ("vendor_id", "device_id"):
         if name in device:
             parser.error(f"model {name} belongs in device.toml")
@@ -41,8 +78,12 @@ def main():
             binary,
             "--config",
             str(output_config),
-            "--vfio-socket",
-            args.vfio_socket,
+            *(
+                arg
+                for path in args.vfio_socket
+                for arg in ("--vfio-socket", path)
+            ),
+            *args.extra,
         ],
     )
 

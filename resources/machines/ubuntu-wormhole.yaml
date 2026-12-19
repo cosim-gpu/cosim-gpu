@@ -7,7 +7,7 @@ templates:
   ubuntu-wormhole:
     vhost:
       use: vhost-x86
-      image: ubuntu/24.04/x86_64/tt-kmd/2.13.1-pre
+      image: ubuntu/24.04/x86_64
       root_bus: virtio
       memory: 3G
       cpus: 2

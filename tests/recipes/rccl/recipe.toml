@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+entry = "run.sh"
+requires = ["rccl"]
+min_gpus = 1
+min_total_gpus = 2
+network = true
+
+[environment]
+HSA_ENABLE_INTERRUPT = "0"
+# Load large RCCL code objects through the mapped BAR when available.
+HSA_CO_DMACOPY_SIZE = "1073741824"
+# Keep the channel selection visible in the guest log.
+NCCL_DEBUG = "INFO"
+NCCL_DEBUG_SUBSYS = "INIT,NET"
+# Use the non-VMM allocation path for the gfx1250 guest.
+NCCL_CUMEM_ENABLE = "0"
+NCCL_MAX_NCHANNELS = "1"
+NCCL_PROTO = "Simple"
+
+[files]
+"build.sh" = "tests/recipes/rccl/build.sh"
+"collectives.cpp" = "tests/recipes/rccl/collectives.cpp"
+
+[[workloads]]
+name = "collectives"
+source = "tests/recipes/rccl/collectives.cpp"
+pass_pattern = '(?m)^\[PASS\] RCCL collectives \('

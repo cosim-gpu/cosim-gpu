@@ -5,24 +5,21 @@
 首次会话
 ========
 
-本页用 vHost 选择 ``ubuntu/24.04/x86_64/rocm/7.0`` 的 ``single-gpu`` 机器启动第一次联合仿真
-会话，连接客户机串口并正常关闭。
+默认拓扑 ``mi455x-pair`` 启动一台 QEMU 客户机和一个模拟两张 MI455X 的 rocjitsu 进程。
 
 前置条件
 --------
 
-- 已执行 :doc:`install` 的构建步骤，``build/rocm-local-installed/disk`` 与
-  ``build/rocm-local-installed/kernel`` 存在；
-- Linux 主机上 ``/dev/kvm`` 可访问；
-- 已准备客户机镜像，见 :doc:`guest_image`；
-- 主机有足够空间保存会话内存池（标准 ``single-gpu`` 约 24 GiB）。
+- 完成 :doc:`install` 中的 ``just build-all``，通过 ``just check-topology --assets``。
+- Linux 主机可访问 ``/dev/kvm``，共享内存文件系统可容纳 8 GiB 的会话内存池。
+- 客户机使用 ``ubuntu/24.04/x86_64/rocm/10.3+hip+rccl``，从磁盘引导内核。
 
 启动命令
 --------
 
 .. code-block:: bash
 
-   just run-topology resources/machines/single-gpu.yaml \
+   just run-topology
 
 
 recipe 调用 Rust ``cosim`` launcher，加载拓扑与 vHost，检查本机输入文件，
@@ -36,9 +33,10 @@ recipe 调用 Rust ``cosim`` launcher，加载拓扑与 vHost，检查本机输�
 2. 结合本机页大小、``PATH`` 与磁盘锁目录生成执行计划；
 3. 创建会话目录，写入 manifest、plan 与 options；
 4. 创建共享内存池并预留容量，准备根磁盘的 qcow2 overlay；
-5. 启动 gem5 MI300X 设备进程，等待其 vfio-user socket 与监听标记；
-6. 启动 host QEMU，完成 QMP 握手，客户机从直接内核启动；
-7. 客户机启动后，按挂载设备执行 ``resources/devices/gpu/mi300x/initialize.sh``\ （回归运行时自动注入执行）完成 ROM 写入与 ``amdgpu`` 加载。
+5. 启动 rocjitsu，等待两个 vfio-user 套接字就绪。
+6. 启动 QEMU，通过同一个 PCIe 交换机连接两张卡，完成 QMP 握手并引导客户机。
+7. 回归时，``just test-machine`` 通过 9p 注入 MI455X 初始化脚本和固件并加载
+   ``amdgpu``。交互式启动只提供客户机和设备，需要另行初始化驱动。
 
 .. note::
 
@@ -83,7 +81,7 @@ host 把串口暴露为 Unix socket，同时写日志文件。用任意 Unix soc
      - 每台机器的内存池区域布局
    * - ``m0/serial.sock``、``m0/vhost/serial.log``
      - 客户机串口与串口日志
-   * - ``m0/vhost/output.log``、``m0/mi300x-0/output.log``
+   * - ``m0/vhost/output.log``、``m0/gpu/output.log``
      - host 与各设备进程的输出日志
 
 关闭会话

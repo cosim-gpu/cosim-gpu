@@ -134,6 +134,19 @@
     - ^third_party/ttsim-qemu$
   description: Wormhole TTSim PCI device and BRISC regression.
 
+"Device Backend: rocm-ernic RDMA NIC":
+  status: maintained
+  maintainers:
+    - zevorn
+    - fengyuanyu1
+  files:
+    - resources/simulators/rocm-ernic/
+    - resources/devices/nic/ionic/
+  files-regex:
+    - ^third_party/rocm-ernic$
+  description: >-
+    The ionic RDMA NIC model exported to QEMU through vfio-user.
+
 "Accelerator Backend: SST Multi-node":
   status: maintained
   maintainers:

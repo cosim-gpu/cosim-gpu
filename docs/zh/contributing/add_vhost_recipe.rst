@@ -12,7 +12,7 @@
 -----------------------------
 
 - **仅客户机硬件/启动参数不同**\ （例如架构、QEMU ``machine`` 类型、``accel``、
-  ``cpu``、``guest_memory`` 或引导参数不同）：只需在 ``resources/vhosts/`` 中新增
+  ``cpu``、``memory_map`` 或引导参数不同）：只需在 ``resources/vhosts/`` 中新增
   或调整 vHost 模板，无需新建镜像配方。
 - **需要新的发行版、架构、内核或软件栈**\ （例如新的 Ubuntu/OpenRuyi 版本或新的
   ROCm/驱动栈版本）：在 ``resources/images/recipes/`` 下新增镜像配方。
@@ -27,18 +27,21 @@
 
    templates:
      vhost-example:
-       kind: qemu-vhost
+       use: qemu-vhost
        machine: q35
+       runtime:
+         binary: build/qemu/qemu-system-x86_64
        accel: kvm
        cpu: host
        memory: 8G
        cpus: 4
-       memory_map: true
+       memory_map: '[{"start": 0, "size": {{ ram.size }} }]'
        root_bus: virtio
 
 - vHost 模板只描述虚拟主机形态，不绑定特定 GPU 设备或业务工作负载。
 - 若目标架构的物理内存基址存在非零偏移或空洞（例如 RISC-V ``virt`` 的
-  ``0x8000_0000``），在模板中显式声明 ``guest_memory``。
+  ``0x8000_0000``），在模板中用 MiniJinja 模板字符串显式声明 ``memory_map``\
+  （输出 JSON 格式的 GPA 区间列表，参考 ``resources/vhosts/qemu.yaml``）。
 - 镜像标识（``image``）与内核命令行（``cmdline``）在具体机器拓扑中指定，避免为每个
   镜像复制一套 ``vhost-*-rocm`` 复合模板。
 

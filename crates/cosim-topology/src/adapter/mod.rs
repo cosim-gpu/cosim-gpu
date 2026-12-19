@@ -88,6 +88,8 @@ pub struct VhostDisk<'a> {
 /// A device endpoint the vHost connects to.
 #[derive(Clone, Copy, Debug)]
 pub struct VhostDevice<'a> {
+    /// Host-visible identifier within its simulator instance.
+    pub id: &'a crate::model::Identifier,
     /// Device declaration.
     pub device: &'a Device,
     /// vfio-user socket served by the device.
@@ -145,8 +147,11 @@ impl Vhost {
             .devices
             .iter()
             .map(|device| {
-                json!({"id": device.device.id, "socket": device.socket,
-                    "model": device.device.model, "pci": device.device.pci})
+                let group = device.device;
+                let switch =
+                    (group.pci.peer_switch && group.devices.len() > 1).then_some(&group.id);
+                json!({"id": device.id, "socket": device.socket,
+                    "model": group.model, "pci": group.pci, "switch": switch})
             })
             .collect::<Vec<_>>();
         let template_context = json!({"vhost": self, "machine": context.machine.id,

@@ -123,7 +123,7 @@ qemu-device 机器
 
 - 主机暂停，没有客户机；客户机内设备驱动路径不在本板卡覆盖范围内。
 - ``edu`` 是测试设备，没有对应的客户机驱动。
-- ``qemu-device`` 不接受 ``config`` 与私有内存区域，启动约定由适配器固定。
+- ``qemu-device`` 在 ``resources/devices/pci/qemu-edu.yaml`` 中通过 ``args.device`` 与 ``qmp: true`` 声明，不映射私有 ``memory_regions``。
 - 运行需要自建 QEMU；系统 QEMU 不保证包含 vfio-user 支持。运行会话需要 Linux glibc 与 ``setpriv``\ 。
 
 相关页面

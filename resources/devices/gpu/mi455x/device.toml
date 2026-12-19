@@ -11,6 +11,7 @@ isa = "gfx1250(-strict)?"
 hipflags = "--offload-arch=gfx1250-strict -O2"
 
 [guest]
+software = ["amdgpu/gfx1250"]
 initialize = "initialize.sh"
 unset = ["HSA_ENABLE_SDMA"]
 

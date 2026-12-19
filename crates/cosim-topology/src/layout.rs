@@ -109,16 +109,18 @@ impl Machine {
         let ram = pool.region("guest_ram", self.vhost.memory, self.vhost.memory_align)?;
         let mut devices = Vec::with_capacity(self.devices.len());
         for device in &self.devices {
-            let regions = device
-                .regions
-                .iter()
-                .map(|region| pool.region(region.name.as_str(), region.size, region.align))
-                .collect::<Result<Vec<_>>>()
-                .with_context(|| format!("device {}", device.id))?;
-            devices.push(DeviceRegions {
-                device: device.id.clone(),
-                regions,
-            });
+            for id in &device.devices {
+                let regions = device
+                    .regions
+                    .iter()
+                    .map(|region| pool.region(region.name.as_str(), region.size, region.align))
+                    .collect::<Result<Vec<_>>>()
+                    .with_context(|| format!("device {}", device.id))?;
+                devices.push(DeviceRegions {
+                    device: id.clone(),
+                    regions,
+                });
+            }
         }
         let guest_ranges = guest_ranges(&self.vhost, ram.size, page_size)?;
         Ok(MemoryLayout {

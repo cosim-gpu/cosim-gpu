@@ -47,17 +47,20 @@ HIP 程序在 vHost 内编译。
       --run-dir build/openruyi-session --pool-dir build/openruyi-session/memory \
       --ready-timeout 900
 
-连接 ``build/openruyi-session/m0/serial.sock``。配方生成的回归镜像会自动登录 root：
+连接 ``build/openruyi-session/m0/serial.sock``。镜像会自动登录 root。将
+``resources/devices/gpu/mi300x/`` 及其 ``ip_discovery`` 固件放入客户机后（或通过
+``just test-regression`` 自动经 9p 挂载执行），运行初始化脚本并验证：
 
 .. code-block:: sh
 
-    modprobe amdgpu
+    COSIM_DEVICE_DIR=/path/to/staged/mi300x bash /path/to/staged/mi300x/initialize.sh
     rocm-smi
     rocm-smi --showid --showbus --showmeminfo vram
     hipcc --offload-arch=gfx942 -O2 program.hip -o program
     ./program
 
-recipe 提供模型专用 modprobe 参数，并在登录环境设置编译器路径。
+OS 镜像保持设备无关并仅在登录环境设置编译器路径；``resources/devices/gpu/mi300x/initialize.sh``
+负责安装 ``ip_discovery.bin`` 并以 MI300X 参数加载 ``amdgpu``。
 启动器为每次仿真创建独立的磁盘 overlay。
 
 以上命令使用磁盘共享池。除镜像和 overlay 外，至少预留 8 GiB 磁盘空间用于共享池。

@@ -70,7 +70,7 @@ vHost 字段
      - 含义
    * - ``image``
      - 可选配方标识
-     - 相对 ``resources/images/recipes`` 的五层路径。
+     - OS 范围 ``发行版/版本/架构``，或相对 ``resources/images/recipes`` 的完整五层配方路径。
    * - ``kernel``
      - 可选路径
      - 未选择镜像配方时用于直接启动的内核。
@@ -106,10 +106,13 @@ vHost 字段
 设备字段
 --------
 
-设备可以使用 ``id``、``use``、``kind``、``count``、``recipe``、``host_arch``、``entry``、``config``、``ready_log``、
+设备可以使用 ``id``、``use``、``kind``、``count``、``devices``、``recipe``、``host_arch``、``entry``、``config``、``ready_log``、
 ``runtime``、``memory_regions``、``pci``、``args`` 和 ``guest_hints``。适配器特有
 要求见 :doc:`device_adapters`。使用 ``guest_hints.cmdline`` 时，其所属 vHost 必须
 选择 ``image`` 或 ``kernel``。
+
+每个条目表示一个模拟器实例；``devices`` 是每实例暴露的卡数，``count`` 是实例重复数，
+两者默认为一。每卡拥有独立标识、socket 和内存区域；后端配方决定可用的组大小与 socket 命名。
 
 路径与限制
 ----------

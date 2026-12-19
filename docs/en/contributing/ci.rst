@@ -135,6 +135,38 @@ referenced ``tests/recipes/<suite>/recipe.toml`` declares:
 - ``files``: shared destination paths mapped to workspace-relative inputs;
 - ``workloads``: records with ``name``, ``source`` and ``pass_pattern``;
 - optional default ``environment`` and ``unset`` values.
+- optional ``network`` (boolean) attaches each guest in a multi-machine
+  topology to a shared private L2 control network.
+
+``just test-machine <topology> --dry-run`` lists the image and applicable
+suites. Omit ``--dry-run`` to run them on the built image. For slow multi-GPU
+initialization, use ``--test-timeout <seconds>`` to adjust the time limit per
+guest test. Each guest must provide the software in ``requires``.
+The suite sets a minimum machine count with ``min_machines``, a minimum GPU
+count per machine with ``min_gpus``, and a minimum total GPU count across
+the cluster with ``min_total_gpus``. An optional ``superseded_by`` list skips
+the suite automatically when any named replacement suite also matches (for
+example, ``hip`` sets ``superseded_by = ["rccl"]`` so HIP coverage is kept on
+multi-GPU topologies without RCCL). Pass
+``just test-machine <topology> --suite <suite>`` to override the selection.
+
+When each machine has at least one GPU, the cluster has at least two GPUs in
+total, and the image provides RCCL, the runner selects ``rccl``. The suite
+reuses one communicator to verify ``all_reduce``, ``broadcast``, ``reduce``,
+``all_gather``, ``reduce_scatter`` and ``send_recv`` across all GPUs,
+automatically using ``NET/IB`` when RDMA endpoints are published,
+``NET/Socket`` for non-RDMA multi-machine clusters, and ``P2P/IPC`` on a single
+machine. A single machine skips cross-machine RDMA tests even with multiple
+NICs.
+
+Before vfio-user readiness, the backend publishes endpoints in
+``node_dir/guest.json`` (``{"endpoints": [...]}``). The runner pairs endpoints
+by ``type`` and ``domain`` across machines over the shared control network.
+Every machine needs a peer on another machine in the same domain. Each guest
+receives its jobs in ``context.json``. A job specifies ``type``, the ``server``
+and ``client`` endpoints, the ``port`` and either ``listen`` or the destination
+``host``. The RDMA and cross-machine RCCL suites use the endpoints' ``gid`` and
+``mac`` for transfers.
 
 The HIP suite owns HIP compilation, GPU checks and the workload set. Target ISA
 and compiler flags come from ``[compute]`` in ``device.toml``. Another vendor's
@@ -145,7 +177,7 @@ referenced machine.
 .. code-block:: bash
 
    just test-regression artifacts/my-regression \
-       build/images/ubuntu/24.04/x86_64/rocm/10.3 \
+       build/images/ubuntu/24.04/x86_64/rocm/10.3+hip \
        ubuntu-mi455x
 
 The output contains provenance, per-workload manifests/logs/verdicts, the result

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - vhosts/qemu.yaml
+  - devices/nic/ionic/rocm-ernic.yaml
+templates:
+  ionic-machine:
+    vhost:
+      use: vhost-x86
+      image: ubuntu/26.04/x86_64
+      memory: 2G
+      cpus: 4
+    devices:
+      - {id: nic, use: ionic}
+machines:
+  - {id: m0, use: ionic-machine}

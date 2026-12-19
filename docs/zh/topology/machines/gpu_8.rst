@@ -25,7 +25,7 @@ gpu-8 机器
      node8:
        vhost:
          use: vhost-x86
-         image: ubuntu/24.04/x86_64/rocm/7.0
+         image: ubuntu/24.04/x86_64
          root_bus: virtio
          cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
          memory: 32G

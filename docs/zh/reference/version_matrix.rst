@@ -22,7 +22,7 @@
      - ``git submodule status`` 与 ``git ls-tree HEAD third_party/``
    * - 模拟器构建
      - ``resources/simulators/<name>/recipe.toml`` 及其构建入口
-     - ``just run-simulator-recipe <name>``
+     - ``python3 -m resources.simulators.cli inspect <name>``
    * - 开发环境
      - ``scripts/host/Dockerfile.dev`` 与 ``dev-image``
      - 环境产物 ``manifest.json`` 与精确的 Docker 镜像 ID

@@ -10,7 +10,7 @@ QEMU 在本项目中以两种不同的进程出现：运行客户机的 vhost，
 职责一：vhost
 --------------
 
-host QEMU 运行客户机 Linux、amdgpu 驱动和 ROCm 程序，负责 CPU、内存、PCIe 拓扑、直接内核启动以及 QMP 和串口管理。它把机器内存池映射为客户机内存，并把每个设备作为独立的 vfio-user 客户端挂到专用 PCIe root port 上。
+host QEMU 运行客户机 Linux、amdgpu 驱动和 ROCm 程序，负责 CPU、内存、PCIe 拓扑、直接内核启动以及 QMP 和串口管理。它把机器内存池映射为客户机内存，并把每个设备作为独立的 vfio-user 客户端挂到独立 PCIe 根端口或共享交换机上。
 
 职责二：device model
 ---------------------

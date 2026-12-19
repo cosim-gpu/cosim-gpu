@@ -40,15 +40,15 @@ Host 依赖见 :doc:`platforms/linux` 与 :doc:`platforms/container`。
 
    just build-all
 
-在终端中，该命令从模拟器配方发现后端选项，再询问机器配置。
-机器决定具体设备、客户机镜像和可执行目标。多个设备使用同一模拟器时共享构建，
-vHost 与 QEMU 设备模型也共享 QEMU 构建。
+默认构建 ``mi455x-pair.yaml``，包括 QEMU、rocjitsu 和带 HIP、RCCL 的 Ubuntu 镜像。
+双机示例 ``mi455x-2x2.yaml`` 复用同一份产物。使用 ``just build-all --dry-run``
+可预览默认计划。
 
 显式选择适用于非交互环境，也可先查看计划：
 
 .. code-block:: bash
 
-   just build-all --machine resources/machines/ubuntu-mi455x.yaml --dry-run
+   just build-all --machine resources/clusters/mi455x-2x2.yaml --dry-run
    just build-all --machine resources/machines/ubuntu-mi455x.yaml
    just build-all --machine resources/machines/single-gpu.yaml
 
@@ -84,8 +84,8 @@ QEMU 的可选目标参数选择客户机 ISA，与选择 Host/容器架构的 `
 
 .. code-block:: bash
 
-   just export json resources/machines/ubuntu-mi455x.yaml
-   just check-topology resources/machines/ubuntu-mi455x.yaml --assets
+   just export json
+   just check-topology --assets
    just test-python
 
 ``export json`` 解析元数据，不读取构建产物；``check-topology --assets`` 检查所选本地输入文件。

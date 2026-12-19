@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+- name: Provision Ubuntu and the selected software
+  hosts: default
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Validate the base distribution
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Ubuntu'
+          - ansible_distribution_version == '26.04'
+
+    - name: Disable periodic APT actions
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.disable_periodic_apt }}"
+
+    - name: Create the image metadata directory
+      ansible.builtin.file:
+        path: /opt/cosim
+        state: directory
+        mode: '0755'
+
+    - name: Install the components required by the attached devices
+      ansible.builtin.include_tasks: "{{ cosim_provision_files[component] }}"
+      loop: "{{ cosim_recipe.components }}"
+      loop_control:
+        loop_var: component
+
+    - name: Defer device activation to runtime initialization
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.defer_drivers }}"
+      vars:
+        cosim_deferred_drivers: [ionic, ionic_rdma, amdgpu]
+
+    - name: Refresh the initramfs with the selected driver modules
+      ansible.builtin.command: update-initramfs -u -k all
+
+    - name: Configure root autologin on the serial console
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.serial_console }}"
+
+    - name: Record the installed software environment
+      ansible.builtin.shell: |
+        set -eu
+        dpkg-query -W > /opt/cosim/image-packages.tsv
+        uname -r > /opt/cosim/kernel-release
+      changed_when: false
+
+    - name: Disable cloud-init in the finished vHost
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud-init.disabled
+        content: ''
+        mode: '0644'

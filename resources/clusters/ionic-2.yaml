@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - machines/ionic.yaml
+machines:
+  - id: m0
+    use: ionic-machine
+    devices:
+      - id: nic
+        use: ionic
+        args:
+          backend: 'tcp:manager:listen:5000'
+  - id: m1
+    use: ionic-machine
+    devices:
+      - id: nic
+        use: ionic
+        args:
+          backend: 'tcp:worker:127.0.0.1:5000'

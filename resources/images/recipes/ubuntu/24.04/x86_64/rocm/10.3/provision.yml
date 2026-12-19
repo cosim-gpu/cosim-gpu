@@ -3,9 +3,10 @@
   hosts: default
   become: true
   gather_facts: true
-  vars_files:
-    - "{{ cosim_provision_files.rocm_packages }}"
   vars:
+    rocm_packages: >-
+      {{ query('ansible.builtin.file', *cosim_recipe.components | map('extract', cosim_provision_files))
+         | map('from_yaml') | map(attribute='rocm_packages') | flatten }}
     kernel_release: "{{ cosim_recipe_variables.kernel_release }}"
     kernel_version: "{{ cosim_recipe_variables.kernel_version }}"
     rocm_version: "{{ cosim_recipe_variables.rocm_version }}"
@@ -114,7 +115,8 @@
       delay: 3
       until: rocm_download is succeeded
 
-    - name: Install the pinned HIP development stack and gfx1250 rocBLAS
+    - name: Install the selected ROCm packages
+      when: rocm_packages | length > 0
       ansible.builtin.command:
         argv: >-
           {{ ['apt-get', '-y', '--no-install-recommends', 'install'] +
@@ -201,7 +203,9 @@
       ansible.builtin.shell: |
         set -eu
         dpkg-query -W -f='${Package}\t${Version}\n' > /opt/cosim/image-packages.tsv
-        "{{ rocm_path }}/bin/hipcc" --version > /opt/cosim/hipcc-version.txt
+        if [ -x "{{ rocm_path }}/bin/hipcc" ]; then
+          "{{ rocm_path }}/bin/hipcc" --version
+        fi > /opt/cosim/hipcc-version.txt
       changed_when: false
 
     - name: Disable cloud-init in the finished vHost

@@ -2,10 +2,12 @@
 
 .. _sim-index:
 
-QEMU and gem5
-==============
+Simulators
+==========
 
-This chapter introduces the two simulators of the co-simulation: QEMU provides the guest runtime and functional device models, and gem5 provides performance simulation of the MI300X.
+QEMU runs the guest. The default rocjitsu backend uses one process per
+machine to model a group of MI455X GPUs. Single-machine and multi-machine
+RCCL tests share the device configuration in :ref:`ref-simulator-device-recipes`.
 
 Functional and Performance Simulation
 --------------------------------------
@@ -24,6 +26,9 @@ As the vhost, QEMU runs guest Linux, the amdgpu driver and ROCm applications and
    * - QEMU (device model)
      - Functional PCI device model
      - Configuration space, BARs and interrupts
+   * - rocjitsu
+     - MI455X functional model
+     - HIP, RCCL and local GPU peer memory access
    * - gem5
      - MI300X performance model
      - PM4/SDMA, IH, GPU VM, shader/CU arrays and the Ruby memory hierarchy

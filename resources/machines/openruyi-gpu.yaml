@@ -7,7 +7,7 @@ machines:
   - id: m0
     vhost:
       use: vhost-riscv
-      image: openruyi/2026.09/riscv64/rocm/7.2.4
+      image: openruyi/2026.09/riscv64
       root_bus: virtio
       cmdline: console=ttyS0 root=/dev/vda2 rw
       serial:

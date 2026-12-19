@@ -69,7 +69,7 @@ gem5 使用 SCons，rocjitsu 使用 CMake，QEMU 在一次构建中配置所有�
    just build-simulator gem5 1
    just build-simulator rocjitsu
    just build-simulator qemu 4 --target=qemu-system-riscv64
-   just run-simulator-recipe rocjitsu
+   python3 -m resources.simulators.cli inspect rocjitsu
 
 构建统一经过 ``scripts/host/dev.sh``，由 ``COSIM_ENV=host`` 或 ``COSIM_ENV=container``
 选择环境。``build-gem5``、``build-rocjitsu``、``build-qemu`` 是使用同一套配方实现的命令快捷入口。
@@ -125,7 +125,11 @@ rocjitsu 使用 JSON；运行入口读取设备目录的完整 YAML 模型并生
 
 组合顺序为身份、实现默认值、机器实例覆盖。实例不能替换身份或配方选择的入口和模型文件。
 路径拒绝父目录跳转与逃逸符号链接。不同设备可以引用相同模拟器，同时保留各自的模型与身份。
-每个实例仍启动独立进程，构建依赖则去重。
+每个实例启动一个进程，构建依赖去重。后端默认单实例暴露 1 张设备，可通过
+``requirements.max_devices`` 声明单实例支持的多卡上限；多卡默认按
+``<stem>-<index>.sock`` 命名套接字，需要自定义命名时可声明可选的 ``runtime.socket``
+模板（可使用 ``socket``、``index``、``count``）。
+命令中的 ``devices`` 提供各卡 socket 与内存区域。
 
 选择与构建
 ----------
@@ -139,8 +143,9 @@ Rust 解析器展开导入与模板，``inspect`` 将同一份结果提供给构
    just build-all --machine resources/machines/ubuntu-mi455x.yaml --dry-run
    just build-all --machine resources/machines/ubuntu-mi455x.yaml
 
-在终端直接运行 ``build-all``，会先从模拟器配方发现后端选项，再选择匹配的机器。
-非交互环境显式传入 ``--machine``；重复该参数可合并多个机器的依赖。
+``just build-all`` 默认构建 rocjitsu 双卡机器。用 ``--machine`` 选择其他机器，
+重复该参数可合并多个机器的依赖。
+
 预览包含从引导文件、磁盘、设备 ROM/模型引用以及模拟器/镜像声明推导的源码模块，
 没有镜像的机器也会包含其设备依赖。
 也可用后端名约束选择，例如
@@ -151,9 +156,26 @@ planner 初始化所选源码模块，按所需产物的并集为每个模拟器
 使用 rocjitsu
 -------------
 
-``resources/machines/ubuntu-mi455x.yaml`` 将 rocjitsu 实现的 MI455X 与
-``ubuntu/24.04/x86_64/rocm/10.3`` 客户机镜像组合。这是机器配置中的选择，
-不构成后端到镜像的固定映射。MI455X 的 discovery 表、初始化脚本与 IMU 生成器由
+``resources/machines/ubuntu-mi455x.yaml`` 选择 Ubuntu 24.04 和一张 MI455X，
+解析出 ``ubuntu/24.04/x86_64/rocm/10.3+hip``。将设备项改为
+``{use: mi455x, devices: 2}`` 后，一个 rocjitsu 进程通过两个 VFIO-user
+套接字暴露两张卡，镜像增加 ``rccl`` 组件。
+
+在 ``mi455x-pair.yaml`` 中，QEMU 将两张卡接到同一 PCIe 交换机。
+客户机每卡运行一个 RCCL 进程，通过 PCIe 对端 BAR 访问显存。
+AllReduce 测试核对每个进程的结果及 ``via P2P/IPC`` 数据通道。
+可在 ``session/m0/gpu/output.log`` 中查看 ``committed fabric effects``，
+核实 rocjitsu 的 Infinity Fabric 功能模型实际执行了哪些跨卡读写。
+这些记录不能证明客户机使用了原生 xGMI。若要逐笔核对，在设备项中加上
+``args: {extra: [--fabric-effect-trace]}``，并检查日志中的 ``dropped=0``。
+单机四卡验证时，需给客户机留出更多内存，实测 ``memory: 14G`` 可运行 AllReduce。
+
+.. code-block:: bash
+
+   just build-all --machine resources/machines/mi455x-pair.yaml
+   just test-machine resources/machines/mi455x-pair.yaml
+
+MI455X 的 discovery 表、初始化脚本与 IMU 生成器由
 ``resources/devices/gpu/mi455x/device.toml`` 的 ``[guest]`` 声明并在运行期注入，
 OS 镜像本身保持设备无关。
 
@@ -162,13 +184,44 @@ OS 镜像本身保持设备无关。
    just build-all --machine resources/machines/ubuntu-mi455x.yaml
    just run-topology resources/machines/ubuntu-mi455x.yaml
    just test-regression build/mi455x-regression \
-       build/images/ubuntu/24.04/x86_64/rocm/10.3 \
+       build/images/ubuntu/24.04/x86_64/rocm/10.3+hip \
        ubuntu-mi455x
 
 源码来自固定版本的 ``third_party/rocm-systems`` 子模块，构建使用其中的
 ``emulation/rocjitsu``，可执行程序输出到 ``build/rocjitsu/<host_arch>/Release/``。
 MI455X 模型 YAML 保存在设备资源目录，上游 MIT 声明保留在 ``docs/NOTICE.md``；运行时不从构建树复制 profile。
 CMake 与工具链要求属于模拟器构建实现，共享开发镜像提供这些依赖。
+
+.. _sim-rocm-ernic:
+
+使用 rocm-ernic
+----------------
+
+``nic/ionic/rocm-ernic`` 通过现有 vfio-user 适配器导出 ionic RNIC。单机样例为
+``resources/machines/ionic.yaml``，双机样例为 ``resources/clusters/ionic-2.yaml``。
+设备 ``args.backend`` 指定原生传输后端；未指定时使用 ``loopback``，双机分别指定
+``tcp:manager:listen:5000`` 和 ``tcp:worker:127.0.0.1:5000`` （其他参数可通过 ``args.extra`` 透传）。并发会话应选择不同端口。
+
+客户机至少需要四个在线 CPU，以及匹配的内核、ionic DKMS 和 rdma-core provider。
+纯网卡示例推导出 ``ubuntu/26.04/x86_64/base/1+rdma``，内核和 provider 版本来自
+上游源码的版本声明。混合机 ``resources/machines/mi300x-ionic.yaml`` 复用同一配方，
+按需加入 AMD 固件、HIP 和 RCCL，推导过程见 :ref:`ref-vhost-image-recipe`。
+
+混合机使用 Ubuntu 的 HIP 工具链和 AMD 为 Noble 发布的 ROCr 7.1 运行库。
+当 KFD 上报零个 GPU 缓存时，Ubuntu 26.04 的 ROCr 会在查询缓存大小时触发断言。
+
+.. code-block:: bash
+
+   just build-all --machine resources/clusters/ionic-2.yaml
+   just test-machine resources/clusters/ionic-2.yaml
+   just test-machine resources/clusters/mi300x-ionic-2x1.yaml --dry-run
+
+单机可安装网卡驱动。RDMA 测试至少需要两台机器，使用 ``ibv_rc_pingpong -c``
+验证 RC 收发与接收缓冲区。跨机 ``rccl`` 测试在检测到 RDMA 端点时自动在集群全部 GPU 上
+检查 AllReduce 求和结果和 ``NET/IB`` 传输路径。端点契约见 :ref:`contrib-ci`。
+
+混合双机样例为每台客户机配置 12 GiB RAM，供 RCCL 初始化时解压多架构内核。
+每台还需要 4 GiB 模拟显存，两个共享内存池合计约 32 GiB。
 
 相关页面
 --------

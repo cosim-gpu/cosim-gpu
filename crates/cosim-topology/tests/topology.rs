@@ -766,6 +766,52 @@ fn image_recipe_materializes_a_kernel_and_immutable_root_disk() {
 }
 
 #[test]
+fn image_selection_uses_all_devices_and_tracks_workspace_recipes() {
+    let (_directory, root) = tempdir();
+    let path = document(
+        &root,
+        r#"
+templates:
+  dev: {kind: model, runtime: {binary: m}, ready_log: up, compute: {isa: test}}
+machines:
+  - id: single
+    vhost: {use: base, image: os/1/x86_64}
+    devices: [{use: dev, guest: {software: [a]}}]
+  - id: mixed
+    vhost: {use: base, image: os/1/x86_64}
+    devices:
+      - {use: dev, guest: {software: [a, b]}}
+      - {use: dev, guest: {software: [c, d]}}
+"#,
+    );
+    let select = || load_with_workspace(&path, &root, &root);
+    let recipes = root.join("resources/images/recipes/os/1/x86_64");
+    let base = "schema=2\n[provision]\ndisk_format='qcow2'\n[software]\nprovides=['a']";
+    let recipe = write(&recipes, "stack/1/recipe.toml", base);
+    let error = failure(select());
+    assert!(error.contains("machine mixed"), "{error}");
+    let extended = format!(
+        "{base}\n[components]\njoin.requires=['x','y']\ny.requires=['b']\nx.requires=['c','d']\ncollective.requires=['a']\ncollective.min_gpus=2"
+    );
+    fs::write(recipe, &extended).unwrap();
+    let topology = select().unwrap();
+    assert_eq!(
+        topology.machines[0].vhost.image.as_ref().unwrap().recipe,
+        "os/1/x86_64/stack/1"
+    );
+    assert_eq!(
+        topology.machines[1].vhost.image.as_ref().unwrap().recipe,
+        "os/1/x86_64/stack/1+collective+join+x+y"
+    );
+    for directory in [&recipes, &recipes.join("stack"), &recipes.join("stack/1")] {
+        assert!(topology.inputs.contains(directory));
+    }
+    write(&recipes, "stack/2/recipe.toml", &extended);
+    let error = failure(select());
+    assert!(error.contains("expected one matching recipe"), "{error}");
+}
+
+#[test]
 fn vhost_image_is_a_recipe_path_not_an_object() {
     let root = tempfile::tempdir().unwrap();
     let error = failure(machine(
@@ -1246,7 +1292,11 @@ fn resource_vhost_template_attaches_devices_behind_root_ports() {
                 .devices
                 .iter()
                 .zip(&sockets)
-                .map(|(device, socket)| VhostDevice { device, socket })
+                .map(|(device, socket)| VhostDevice {
+                    id: &device.id,
+                    device,
+                    socket,
+                })
                 .collect(),
         })
         .unwrap();
@@ -1314,10 +1364,10 @@ fn repository_resources_render_every_process() {
                             run_dir: &paths.run,
                         })
                         .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
-                    sockets.push(socket);
+                    sockets.push(device.adapter.sockets(device, &socket).unwrap());
                 }
                 let vhost_dir = paths.run.join("vhost");
-                machine
+                let launch = machine
                     .vhost
                     .launch(&VhostContext {
                         machine,
@@ -1334,10 +1384,37 @@ fn repository_resources_render_every_process() {
                             .devices
                             .iter()
                             .zip(&sockets)
-                            .map(|(device, socket)| VhostDevice { device, socket })
+                            .flat_map(|(device, sockets)| {
+                                device
+                                    .devices
+                                    .iter()
+                                    .zip(sockets)
+                                    .map(|(id, socket)| VhostDevice { id, device, socket })
+                            })
                             .collect(),
                     })
                     .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
+                if path.ends_with("mi455x-pair.yaml") {
+                    let pci = launch
+                        .argv
+                        .windows(2)
+                        .filter(|args| args[0] == "-device")
+                        .map(|args| serde_json::from_str::<serde_json::Value>(&args[1]).unwrap())
+                        .collect::<Vec<_>>();
+                    let down = pci
+                        .iter()
+                        .filter(|d| d["driver"] == "xio3130-downstream")
+                        .collect::<Vec<_>>();
+                    assert_eq!(down.len(), 2);
+                    assert_eq!(down[0]["bus"], down[1]["bus"]);
+                    for port in down {
+                        assert_eq!(port["x-atomic-route"], true);
+                        assert!(
+                            pci.iter()
+                                .any(|d| d["driver"] == "vfio-user-pci" && d["bus"] == port["id"])
+                        );
+                    }
+                }
             }
         }
     }
@@ -1380,11 +1457,10 @@ machines:
         memory_regions: [{name: vram, size: 4G, align: 2M}]
 "#,
     );
-    let topology = cosim_topology::load_with_overlays(
+    let topology = cosim_topology::load_overlays(
         &resources().join("machines/single-gpu.yaml"),
         &[overlay],
         &resources(),
-        &root,
     )
     .unwrap();
     let machine = &topology.machines[0];
@@ -1401,15 +1477,15 @@ version: 1
 imports: [devices/pci/qemu-edu.yaml]
 machines:
   - id: m0
+    vhost: {image: ubuntu/24.04/x86_64/rocm/7.0}
     devices:
       - {id: edu0, use: qemu-edu}
 "#,
     );
-    let replaced = cosim_topology::load_with_overlays(
+    let replaced = cosim_topology::load_overlays(
         &resources().join("machines/single-gpu.yaml"),
         &[replace],
         &resources(),
-        &root,
     )
     .unwrap();
     assert_eq!(replaced.machines[0].devices.len(), 1);
@@ -1421,11 +1497,283 @@ machines:
         "bad-overlay.yaml",
         "version: 1\nmachines:\n  - id: missing\n    vhost: {cpus: 1}\n",
     );
-    let error = failure(cosim_topology::load_with_overlays(
+    let error = failure(cosim_topology::load_overlays(
         &resources().join("machines/single-gpu.yaml"),
         &[bad],
         &resources(),
-        &root,
     ));
     assert!(error.contains("unknown machine missing"), "{error}");
+
+    // Non-array overlay devices must fail instead of being silently dropped.
+    let non_array = write(
+        &root,
+        "non-array-devices.yaml",
+        r#"
+version: 1
+machines:
+  - id: m0
+    devices: {use: mi300x, memory_regions: [{name: vram, size: 4G, align: 2M}]}
+"#,
+    );
+    let error = failure(cosim_topology::load_overlays(
+        &resources().join("machines/single-gpu.yaml"),
+        &[non_array],
+        &resources(),
+    ));
+    assert!(
+        error.contains("override machine devices must be a list"),
+        "{error}"
+    );
+
+    // Two overlay entries matching the same base device replace the list rather
+    // than collapsing into one device.
+    let two_gpus = write(
+        &root,
+        "two-gpus.yaml",
+        r#"
+version: 1
+machines:
+  - id: m0
+    devices:
+      - {id: gpu0, use: mi300x}
+      - {id: gpu1, use: mi300x}
+"#,
+    );
+    let expanded = cosim_topology::load_overlays(
+        &resources().join("machines/single-gpu.yaml"),
+        &[two_gpus],
+        &resources(),
+    )
+    .unwrap();
+    assert_eq!(expanded.machines[0].devices.len(), 2);
+
+    // Same `use` twice without explicit IDs also replaces (produces 2 devices).
+    let two_same_use = write(
+        &root,
+        "two-same-use.yaml",
+        r#"
+version: 1
+machines:
+  - id: m0
+    devices:
+      - {use: mi300x, memory_regions: [{name: vram, size: 4G, align: 2M}]}
+      - {use: mi300x, memory_regions: [{name: vram, size: 8G, align: 2M}]}
+"#,
+    );
+    let expanded_same = cosim_topology::load_overlays(
+        &resources().join("machines/single-gpu.yaml"),
+        &[two_same_use],
+        &resources(),
+    )
+    .unwrap();
+    assert_eq!(expanded_same.machines[0].devices.len(), 2);
+    assert_eq!(
+        expanded_same.machines[0].devices[0].regions[0].size.bytes(),
+        4 << 30
+    );
+    assert_eq!(
+        expanded_same.machines[0].devices[1].regions[0].size.bytes(),
+        8 << 30
+    );
+}
+
+#[test]
+fn non_recipe_device_guest_paths_are_resolved_and_validated() {
+    let (_directory, root) = tempdir();
+    let doc = write(
+        &root,
+        "custom-guest.yaml",
+        r#"
+version: 1
+imports: [vhosts/qemu.yaml]
+kinds:
+  custom:
+    role: device
+    model: qemu
+    command: '["-version"]'
+machines:
+  - id: m0
+    vhost: {use: vhost-x86}
+    devices:
+      - id: dev0
+        kind: custom
+        runtime: {binary: /bin/true}
+        qmp: true
+        guest:
+          initialize: scripts/init.sh
+          files:
+            rom: assets/custom.rom
+"#,
+    );
+    let topology = cosim_topology::load_with_overlays(&doc, &[], &resources(), &root).unwrap();
+    let guest = &topology.machines[0].devices[0].guest;
+    assert_eq!(
+        guest.initialize.as_deref(),
+        Some(root.join("scripts/init.sh").as_path())
+    );
+    assert_eq!(
+        guest.files.get("rom").map(PathBuf::as_path),
+        Some(root.join("assets/custom.rom").as_path())
+    );
+
+    let traversal = write(
+        &root,
+        "bad-guest-key.yaml",
+        r#"
+version: 1
+imports: [vhosts/qemu.yaml]
+kinds:
+  custom:
+    role: device
+    model: qemu
+    command: '["-version"]'
+machines:
+  - id: m0
+    vhost: {use: vhost-x86}
+    devices:
+      - id: dev0
+        kind: custom
+        runtime: {binary: /bin/true}
+        qmp: true
+        guest:
+          files:
+            ../escape: assets/custom.rom
+"#,
+    );
+    let error = failure(cosim_topology::load_with_overlays(
+        &traversal,
+        &[],
+        &resources(),
+        &root,
+    ));
+    assert!(
+        error.contains("guest.files key must be a single filename"),
+        "{error}"
+    );
+}
+
+#[test]
+fn overlays_can_target_count_expanded_machine_instances() {
+    let (_directory, root) = tempdir();
+    let per_instance = write(
+        &root,
+        "per-instance.yaml",
+        r#"
+version: 1
+machines:
+  - id: m0
+    vhost: {cpus: 4}
+  - id: m3
+    vhost: {cpus: 8}
+"#,
+    );
+    let topology = cosim_topology::load_overlays(
+        &resources().join("clusters/cluster-4x8.yaml"),
+        &[per_instance],
+        &resources(),
+    )
+    .unwrap();
+    let cpus: Vec<u32> = topology
+        .machines
+        .iter()
+        .map(|m| m.vhost.cpus.get())
+        .collect();
+    assert_eq!(cpus, vec![4, 16, 16, 8]);
+
+    let shared = write(
+        &root,
+        "shared.yaml",
+        r#"
+version: 1
+machines:
+  - id: m
+    vhost: {cpus: 6}
+"#,
+    );
+    let uniform = cosim_topology::load_overlays(
+        &resources().join("clusters/cluster-4x8.yaml"),
+        &[shared],
+        &resources(),
+    )
+    .unwrap();
+    let uniform_cpus: Vec<u32> = uniform
+        .machines
+        .iter()
+        .map(|m| m.vhost.cpus.get())
+        .collect();
+    assert_eq!(uniform_cpus, vec![6, 6, 6, 6]);
+}
+
+#[test]
+fn image_component_selection_distinguishes_requested_and_available() {
+    let (_directory, root) = tempdir();
+    let base = root.join("resources/images/recipes/os/1/x86_64/base/1");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("recipe.toml"),
+        r#"
+schema = 2
+[components.rdma]
+requires = ["ionic"]
+[components.hip]
+requires = ["amdgpu/gfx942"]
+[components.rccl]
+requires = ["hip"]
+[provision]
+disk_format = "qcow2"
+"#,
+    )
+    .unwrap();
+    let doc = |software: &str| {
+        write(
+            &root,
+            "machine.yaml",
+            &format!(
+                r#"
+version: 1
+imports: [vhosts/qemu.yaml]
+kinds:
+  dev:
+    role: device
+    model: qemu
+    command: '["-version"]'
+machines:
+  - id: m0
+    vhost: {{use: vhost-x86, image: os/1/x86_64}}
+    devices:
+      - id: d0
+        kind: dev
+        runtime: {{binary: /bin/true}}
+        qmp: true
+        guest:
+          software: [{software}]
+"#
+            ),
+        )
+    };
+
+    // Requesting a component name without its prerequisite must fail instead of
+    // selecting a downstream component (rccl) without hip.
+    let missing_prereq = doc("'hip'");
+    let error = failure(cosim_topology::load_with_overlays(
+        &missing_prereq,
+        &[],
+        &resources(),
+        &root,
+    ));
+    assert!(error.contains("expected one matching recipe"), "{error}");
+
+    // Requesting both prerequisite and component name succeeds cleanly.
+    let valid = doc("'ionic', 'rdma'");
+    let topology = cosim_topology::load_with_overlays(&valid, &[], &resources(), &root).unwrap();
+    assert_eq!(
+        topology.machines[0]
+            .vhost
+            .image
+            .as_ref()
+            .unwrap()
+            .recipe
+            .as_str(),
+        "os/1/x86_64/base/1+rdma"
+    );
 }

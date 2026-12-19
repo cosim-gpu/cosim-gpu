@@ -24,7 +24,7 @@ use crate::size::ByteSize;
 pub struct Topology {
     /// Canonical path of the loaded document.
     pub source: PathBuf,
-    /// Topology documents read during import and template resolution.
+    /// Files and directories consulted during topology and recipe resolution.
     pub inputs: Vec<PathBuf>,
     /// Expanded machine instances in declaration order.
     pub machines: Vec<Machine>,
@@ -35,7 +35,13 @@ impl Topology {
     pub fn device_count(&self) -> usize {
         self.machines
             .iter()
-            .map(|machine| machine.devices.len())
+            .map(|machine| {
+                machine
+                    .devices
+                    .iter()
+                    .map(|instance| instance.devices.len())
+                    .sum::<usize>()
+            })
             .sum()
     }
 }
@@ -92,7 +98,7 @@ impl fmt::Display for Identifier {
     }
 }
 
-/// One QEMU vHost and the device processes connected to it.
+/// One QEMU vHost and its device simulator instances.
 #[non_exhaustive]
 #[derive(Clone, Debug, Serialize)]
 pub struct Machine {
@@ -100,7 +106,7 @@ pub struct Machine {
     pub id: Identifier,
     /// The QEMU vHost process.
     pub vhost: Vhost,
-    /// Device processes in declaration order.
+    /// Simulator instances in declaration order.
     pub devices: Vec<Device>,
     /// Remote agent reserved for distributed execution.
     pub placement: Option<String>,
@@ -302,6 +308,9 @@ pub struct Compute {
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceGuest {
+    /// Software capabilities the image must provide.
+    #[serde(default)]
+    pub software: Vec<String>,
     /// Initialization script executed inside the guest to bind the device.
     pub initialize: Option<PathBuf>,
     /// Named host files staged alongside the initialization script at runtime.
@@ -324,10 +333,12 @@ pub struct ModelChecks {
     pub sources: Vec<PathBuf>,
 }
 
-/// A device process.
+/// A simulator instance exposing one or more devices of the selected model.
 #[non_exhaustive]
 #[derive(Clone, Debug, Serialize)]
 pub struct Device {
+    /// Host-visible device identifiers owned by this instance.
+    pub devices: Vec<Identifier>,
     /// Selected device backend recipe, when present.
     pub recipe: Option<String>,
     /// Device identifier after count expansion.
@@ -383,6 +394,9 @@ pub struct Pci {
     pub msix_vectors: Option<u16>,
     /// Option ROM exposed by the vHost's vfio-user PCI device.
     pub rom: Option<PathBuf>,
+    /// Attach sibling functions of one simulator to a shared PCIe switch.
+    #[serde(default)]
+    pub peer_switch: bool,
 }
 
 /// Guest configuration suggested by a device.

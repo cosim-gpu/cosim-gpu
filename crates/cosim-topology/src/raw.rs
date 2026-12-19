@@ -162,6 +162,9 @@ pub(crate) struct Device {
     #[serde(default, rename = "use")]
     pub(crate) template: Option<String>,
     pub(crate) count: Option<usize>,
+    /// Devices exposed by each simulator instance; count repeats instances.
+    pub(crate) devices: Option<usize>,
+    pub(crate) socket: Option<String>,
     pub(crate) kind: Option<String>,
     pub(crate) config: Option<PathBuf>,
     pub(crate) model_file: Option<PathBuf>,

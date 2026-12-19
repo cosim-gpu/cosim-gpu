@@ -13,7 +13,7 @@ When to Add a vHost Template vs. an Image Recipe
 ------------------------------------------------
 
 - **Guest hardware or boot parameters only** (architecture, QEMU ``machine``
-  type, ``accel``, ``cpu``, ``guest_memory`` or boot options): add or adjust a
+  type, ``accel``, ``cpu``, ``memory_map`` or boot options): add or adjust a
   vHost template under ``resources/vhosts/`` without creating a new image
   recipe.
 - **New distribution, architecture, kernel or software stack** (such as a new
@@ -31,20 +31,23 @@ can live in sibling YAML files):
 
    templates:
      vhost-example:
-       kind: qemu-vhost
+       use: qemu-vhost
        machine: q35
+       runtime:
+         binary: build/qemu/qemu-system-x86_64
        accel: kvm
        cpu: host
        memory: 8G
        cpus: 4
-       memory_map: true
+       memory_map: '[{"start": 0, "size": {{ ram.size }} }]'
        root_bus: virtio
 
 - A vHost template describes the virtual host platform only; it does not bind
   to a specific GPU device or workload.
 - If the guest architecture uses a non-zero RAM base or memory holes (for
-  example ``0x8000_0000`` on RISC-V ``virt``), declare ``guest_memory``
-  explicitly on the template.
+  example ``0x8000_0000`` on RISC-V ``virt``), declare ``memory_map`` as a
+  MiniJinja template rendering JSON GPA ranges (see
+  ``resources/vhosts/qemu.yaml``).
 - Select ``image`` and ``cmdline`` in the machine topology instead of creating
   per-image composite templates such as ``vhost-*-rocm``.
 

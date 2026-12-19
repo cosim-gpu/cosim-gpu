@@ -7,7 +7,7 @@ templates:
   ubuntu-mi455x:
     vhost:
       use: vhost-x86
-      image: ubuntu/24.04/x86_64/rocm/10.3
+      image: ubuntu/24.04/x86_64
       root_bus: virtio
       memory: 4G
       cpus: 2

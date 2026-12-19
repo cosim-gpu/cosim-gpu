@@ -26,14 +26,14 @@ Topology
      - id: m0
        vhost:
          use: vhost-x86
-         image: ubuntu/24.04/x86_64/rocm/7.0
+         image: ubuntu/24.04/x86_64
          root_bus: virtio
          cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices:
          - {use: mi300x, count: 2}
          - {use: qemu-edu, count: 2}
 
-- Machine count: one (``m0``); the host uses ``vhost-x86`` with the ``ubuntu/24.04/x86_64/rocm/7.0`` image.
+- Machine count: one (``m0``); the host uses ``vhost-x86``. The MI300X driver requirements select the ROCm 7.0 image.
 - Device identifiers: ``mi300x-0``, ``mi300x-1``, ``qemu-edu-0``, ``qemu-edu-1``.
 - ``qemu-edu`` declares no private memory region; the pool accumulates only 2 × 16 GiB of VRAM.
 

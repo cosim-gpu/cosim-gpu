@@ -11,6 +11,7 @@ isa = "gfx942"
 hipflags = "--offload-arch=gfx942 -O2"
 
 [guest]
+software = ["amdgpu/gfx942"]
 initialize = "initialize.sh"
 
 [guest.files]

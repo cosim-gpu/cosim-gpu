@@ -5,10 +5,18 @@
 Verify the guest
 ================
 
-This page confirms that the amdgpu driver and the ROCm stack are ready
-inside the guest, then runs the first HIP program. Canonical driver
-parameters and manual recovery live in chapter 4; this page follows the
-default path.
+Verify the default two-GPU rocjitsu machine from the host.
+
+.. code-block:: bash
+
+   just test-machine
+
+The runner mounts the MI455X assets, runs ``initialize.sh`` and exercises the
+RCCL collectives suite (``all_reduce``, ``broadcast``, ``reduce``,
+``all_gather``, ``reduce_scatter`` and ``send_recv``) while verifying
+``via P2P/IPC`` data channels. The single-GPU ``hip`` suite is auto-selected on
+single-GPU topologies. MI455X uses the ``gfx1250-strict`` compilation target. The
+manual steps below apply specifically to the gem5 MI300X example.
 
 Runtime device initialization
 -----------------------------
@@ -18,14 +26,14 @@ boots, execute ``resources/devices/gpu/<device>/initialize.sh`` for the
 attached device (the regression runner stages and runs it automatically over
 9p). For MI300X:
 
-1. Write ``$COSIM_DEVICE_DIR/mi300.rom`` to the VGA ROM area at physical
-   address ``0xC0000``.
-2. Install ``$COSIM_DEVICE_DIR/mi300_discovery`` under
-   ``/usr/lib/firmware/amdgpu/`` and link it as ``ip_discovery.bin``.
+1. Copy ``$COSIM_DEVICE_DIR/ip_discovery`` to
+   ``/usr/lib/firmware/amdgpu/ip_discovery.bin``.
+2. On ``x86_64``, write ``$COSIM_DEVICE_DIR/rom`` to the VGA ROM area at
+   physical address ``0xC0000`` and verify the PCI option ROM.
 3. Remove the runtime modprobe blacklist and load ``amdgpu`` with fixed
    parameters.
-4. Check that every AMD PCI device has a DRM card and exit non-zero
-   otherwise.
+4. Check that every matching AMD PCI device is bound to ``amdgpu`` and
+   ``/dev/kfd`` exists; exit non-zero otherwise.
 
 When bringing up a manual serial session, run the device initialization script
 or follow :ref:`sim-guest-driver` to write the ROM and run ``modprobe``.
@@ -106,14 +114,17 @@ Expected output:
 Manual driver recovery
 ----------------------
 
-Only use the manual steps when the automatic service did not run or the
-driver must be reloaded. Run them in order:
+Only use the manual steps when bringing up an interactive session without the
+regression runner or when reloading the driver. With ``COSIM_DEVICE_DIR``
+pointing at the staged MI300X assets (``rom`` and ``ip_discovery``), run in
+order:
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
-   ln -sf /usr/lib/firmware/amdgpu/mi300_discovery \
-       /usr/lib/firmware/amdgpu/ip_discovery.bin
+   mkdir -p /usr/lib/firmware/amdgpu
+   cp "$COSIM_DEVICE_DIR/ip_discovery" /usr/lib/firmware/amdgpu/ip_discovery.bin
+   dd if="$COSIM_DEVICE_DIR/rom" of=/dev/mem bs=1k seek=768 count=128
+   rm -f /run/modprobe.d/*blacklist*
    modprobe amdgpu ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 \
        ras_enable=0 discovery=2
 

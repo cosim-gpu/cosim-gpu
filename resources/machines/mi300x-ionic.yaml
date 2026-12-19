@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - vhosts/qemu.yaml
+  - devices/gpu/mi300x/gem5.yaml
+  - devices/nic/ionic/rocm-ernic.yaml
+templates:
+  compute-card:
+    use: mi300x
+    memory_regions: [{name: vram, size: 4G, align: 2M}]
+  mi300x-ionic:
+    vhost:
+      use: vhost-x86
+      image: ubuntu/26.04/x86_64
+      memory: 4G
+    devices:
+      - {use: compute-card}
+      - {id: nic, use: ionic}
+machines:
+  - {id: m0, use: mi300x-ionic}

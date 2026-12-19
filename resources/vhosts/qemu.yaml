@@ -7,7 +7,7 @@ kinds:
     # Devices or their root ports use slots 0x10-0x17, eight functions each.
     max_devices: 64
     command: |
-      {% set ns = namespace(argv=[
+      {% set ns = namespace(ports=0, switch=none, down=0, argv=[
         "-machine", vhost.machine ~ ",memory-backend=ram",
         "-accel", vhost.accel,
         "-m", (ram.size | string) ~ "B",
@@ -34,22 +34,48 @@ kinds:
       {% if vhost.no_reboot %}{% set ns.argv = ns.argv + ["-no-reboot"] %}{% endif %}
       {# Root ports take their fixed slots before disks receive free ones. #}
       {% for device in devices %}
-        {% set port = "rp" ~ loop.index0 %}
-        {% set client = {"driver": "vfio-user-pci", "bus": port,
+        {% set client = {"driver": "vfio-user-pci",
           "socket": {"type": "unix", "path": device.socket}} %}
         {% if device.pci.rom %}
           {% set client = dict(client, romfile=device.pci.rom) %}
         {% endif %}
-        {% set addr = "1" ~ (loop.index0 // 8) ~ "." ~ (loop.index0 % 8) %}
-        {% set multi = loop.index0 % 8 == 0 %}
         {% if device.pci.root_bus %}
-          {% set client = dict(client, bus="pcie.0", addr=addr, multifunction=multi) %}
+          {% set ns.switch = none %}
+          {% set i = ns.ports %}
+          {% set ns.ports = ns.ports + 1 %}
+          {% set client = dict(client, bus="pcie.0",
+            addr="1" ~ (i // 8) ~ "." ~ (i % 8), multifunction=i % 8 == 0) %}
         {% else %}
-          {% set ns.argv = ns.argv + [
-            "-device", {"driver": "pcie-root-port", "id": port, "bus": "pcie.0",
-              "chassis": loop.index, "port": loop.index0,
-              "addr": addr, "multifunction": multi} | tojson
-          ] %}
+          {% if not device.switch or device.switch != ns.switch %}
+            {% set ns.switch = device.switch %}
+            {% set ns.down = 0 %}
+            {% set i = ns.ports %}
+            {% set ns.ports = ns.ports + 1 %}
+            {% set root = {"driver": "pcie-root-port", "id": "rp" ~ i, "bus": "pcie.0",
+              "chassis": ns.ports, "port": i, "addr": "1" ~ (i // 8) ~ "." ~ (i % 8),
+              "multifunction": i % 8 == 0} %}
+            {% if device.switch %}
+              {% set root = dict(root, **{"x-atomic-comp32": true, "x-atomic-comp64": true}) %}
+              {% set ns.argv = ns.argv + ["-device", root | tojson, "-device",
+                {"driver": "x3130-upstream", "id": "up" ~ i, "bus": root.id,
+                 "x-atomic-route": true} | tojson] %}
+            {% else %}
+              {% if device.pci.peer_switch %}
+                {% set root = dict(root, **{"x-atomic-comp32": true, "x-atomic-comp64": true}) %}
+              {% endif %}
+              {% set ns.argv = ns.argv + ["-device", root | tojson] %}
+            {% endif %}
+          {% endif %}
+          {% set port = "rp" ~ (ns.ports - 1) %}
+          {% if device.switch %}
+            {% set port = "down" ~ loop.index0 %}
+            {% set ns.argv = ns.argv + ["-device",
+              {"driver": "xio3130-downstream", "id": port, "bus": "up" ~ (ns.ports - 1),
+               "chassis": (devices | length) + loop.index, "slot": ns.down,
+               "x-atomic-route": true} | tojson] %}
+            {% set ns.down = ns.down + 1 %}
+          {% endif %}
+          {% set client = dict(client, bus=port) %}
         {% endif %}
         {% set ns.argv = ns.argv + ["-device", client | tojson] %}
       {% endfor %}

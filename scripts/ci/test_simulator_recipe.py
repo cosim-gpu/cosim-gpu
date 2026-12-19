@@ -277,6 +277,27 @@ class Gem5RunnerTests(unittest.TestCase):
 
 
 class RocjitsuModelTests(unittest.TestCase):
+    def test_sibling_gpus_share_one_local_fabric(self):
+        runner = ROOT / "resources/simulators/rocjitsu/run.py"
+        config = ROOT / "resources/devices/gpu/mi455x/rocjitsu.yaml"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "model.json"
+            with patch("sys.argv", [
+                str(runner), "--model-config", str(config),
+                "--output-config", str(output), "--vfio-socket", "a", "b",
+                "--extra", "--fabric-effect-trace",
+            ]), patch("os.execvp") as execute, patch.dict(
+                os.environ, COSIM_SIMULATOR_BINARY="rocjitsu",
+            ):
+                runpy.run_path(str(runner), run_name="__main__")
+            system = json.loads(output.read_text())["system"]
+        self.assertIn("--fabric-effect-trace", execute.call_args.args[1])
+        node, = system["nodes"]
+        self.assertEqual(len({gpu["gpu_id"] for gpu in node["gpus"]}), 2)
+        self.assertEqual(len({link["dst"] for link in system["links"]}), 1)
+        self.assertEqual([link["link_class"] for link in system["links"]],
+                         ["infinity_fabric"] * 2)
+
     def test_runtime_combines_model_with_device_owned_pci_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

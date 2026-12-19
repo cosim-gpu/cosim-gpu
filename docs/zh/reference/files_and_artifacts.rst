@@ -191,7 +191,7 @@ gem5 配置、Python 组件与 QEMU 接口
      - 作用
    * - ``resources/devices/gpu/mi300x/gem5.py``
      - vfio-user cosim 系统配置，由 ``gem5-mi300x`` 适配器启动
-   * - ``src/python/third_party/gem5/components/devices/gpus/amdgpu.py``
+   * - ``third_party/gem5/src/python/gem5/components/devices/gpus/amdgpu.py``
      - MI300X 设备定义
    * - ``third_party/qemu/hw/remote/vfio-user-obj.c``
      - QEMU 设备服务端的 vfio-user 对象实现
@@ -228,7 +228,7 @@ gem5 配置、Python 组件与 QEMU 接口
      - ``scripts/host/dev.sh`` 设为 ``1``
    * - ``GPU_APP_BUILD_IMAGE``
      - 客户机 GPU 测试程序的编译镜像
-     - ``ghcr.io/third_party/gem5/gpu-fs:latest``
+     - ``ghcr.io/gem5/gpu-fs:latest``
 
 来源与维护
 ----------
@@ -248,7 +248,7 @@ gem5 配置、Python 组件与 QEMU 接口
 .. code-block:: bash
 
    just --list
-   just build-status
+   just build-all --machine resources/machines/single-gpu.yaml --dry-run
    just run-topology resources/machines/single-gpu.yaml --dry-run
 
 相关页面

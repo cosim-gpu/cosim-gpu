@@ -23,6 +23,32 @@ RECIPE = _discover_kernel_recipe()
 
 
 class ImageRecipeTests(unittest.TestCase):
+    def test_optional_tasks_have_separate_bundles(self):
+        for identifier in list_recipes(WORKSPACE):
+            base = load_recipe(WORKSPACE, identifier)
+            recipe = tomllib.loads(base.recipe_file.read_text())
+            tasks = recipe.get("components", {})
+            if not tasks:
+                continue
+            full = "+".join([identifier, *sorted(tasks)])
+            variant = load_recipe(WORKSPACE, full)
+            self.assertEqual(base.recipe_file, variant.recipe_file)
+            self.assertNotEqual(
+                base.output_path(WORKSPACE), variant.output_path(WORKSPACE)
+            )
+            for task, spec in tasks.items():
+                self.assertNotIn(task, base.provision_files)
+                self.assertTrue(variant.provision_files[task].is_file())
+                for dep in set(spec["requires"]) & tasks.keys():
+                    self.assertLess(
+                        variant.components.index(dep),
+                        variant.components.index(task),
+                    )
+                    with self.assertRaises(RecipeError):
+                        load_recipe(WORKSPACE, f"{identifier}+{task}")
+                with self.assertRaises(RecipeError):
+                    load_recipe(WORKSPACE, f"{identifier}+{task}+{task}")
+
     def test_recipe_identity_comes_from_its_directory(self):
         self.assertIn(RECIPE, list_recipes(WORKSPACE))
         recipe = load_recipe(WORKSPACE, RECIPE)

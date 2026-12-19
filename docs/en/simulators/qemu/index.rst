@@ -10,7 +10,7 @@ QEMU appears in this project as two different processes: the vhost that runs the
 Role One: vhost
 ----------------
 
-The host QEMU runs guest Linux, the amdgpu driver and ROCm applications. It owns CPU, memory, the PCIe topology, direct kernel boot, and QMP and serial management. It maps the machine memory pool as guest RAM and attaches every device as a separate vfio-user client on a dedicated PCIe root port.
+The host QEMU runs guest Linux, the amdgpu driver and ROCm applications. It owns CPU, memory, the PCIe topology, direct kernel boot, and QMP and serial management. It maps the machine memory pool as guest RAM and attaches every device as a separate vfio-user client on a dedicated PCIe root port or a shared switch.
 
 Role Two: device model
 -----------------------

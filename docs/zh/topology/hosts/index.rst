@@ -12,7 +12,7 @@ vHost 在拓扑中的位置
 ---------------------
 
 - 一台机器恰好一个 vHost；其 kind 必须使用 ``model: qemu``，仓库只提供 ``qemu-vhost``\ 。
-- ``resources/vhosts/qemu.yaml`` 声明 ``qemu-vhost``\ ：命令模板用 MiniJinja 渲染，绑定内存池，提供 QMP 与串口，先为每个设备在槽位 ``0x10`` 到 ``0x17`` 分配独立 PCIe root port（8 个 function），再由 QEMU 把磁盘放到剩余槽位。
+- ``resources/vhosts/qemu.yaml`` 声明 ``qemu-vhost``\ ：命令模板用 MiniJinja 渲染，绑定内存池，提供 QMP 与串口，先为每个独立设备或共享交换机在槽位 ``0x10`` 到 ``0x17`` 分配独立 PCIe root port（8 个 function），再由 QEMU 把磁盘放到剩余槽位。
 - kind 声明 ``max_devices: 64``\ ；一台机器的设备数量不能超过该值。
 - vHost 必须在全部本机设备就绪并交出租约后才能启动；vHost 关闭后设备才停止。
 - vHost 程序必须在前台运行、把资源使用者保留在自己的进程组中并保持继承的文件描述符打开；QEMU ``-daemonize`` 会被拒绝。
@@ -146,7 +146,7 @@ vHost kind 用命令模板生成 QEMU 参数，模板上下文包括 ``vhost``\ 
 - ``memory-backend-file``\ （``share=on``\ ，offset 为客户机 RAM 偏移）绑定内存池；
 - QMP Unix socket；串口 chardev 加 logfile；
 - 可选 ``-cpu``\ 、``-display``\ 、``-monitor``\ 、``-append``\ ；vHost 含 ``kernel`` 时加 ``-kernel`` 与 ``-initrd``\ ；``no_reboot`` 为真时加 ``-no-reboot``\ ；
-- 每个设备一个 ``pcie-root-port`` 和一个 ``vfio-user-pci`` 客户端（存在 ``pci.rom`` 时带 ``romfile``\ ）；
+- 独立设备或共享交换机各占一个 ``pcie-root-port``，每个设备各有一个 ``vfio-user-pci`` 客户端（存在 ``pci.rom`` 时带 ``romfile``\ ）；
 - 有 SCSI 磁盘时加 ``virtio-scsi-pci``\ ；磁盘先渲染为 ``-blockdev`` 的 file 与 format 节点，再按 ``bus`` 映射为 ``virtio-blk-pci``\ 、``nvme``\ 、``scsi-hd`` 或 ``ide-hd``\ ，启动盘加 ``bootindex=1``\ ；
 - 最后追加 ``vhost.args``\ 。
 

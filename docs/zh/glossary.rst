@@ -28,7 +28,7 @@ vHost
 device
   以原生进程运行、通过 vfio-user 向所属机器的 vHost 提供 PCI 设备的进程。设备由
   ``gem5-mi300x`` 或 ``qemu-device`` 适配器启动，MI300X 适配器为每个
-  进程启动一个 GPU。
+  进程可启动多张 GPU。
 
 会话（session）
   ``cosim run`` 创建的资源树：运行目录、共享内存池目录、全部进程、锁、磁盘
@@ -111,7 +111,7 @@ SST
 
 XGMI
   GPU 之间的互联接口。gem5 的 ``XGMIBridge`` 及相关配置实现模拟器内部的互联
-  行为；YAML 适配器为每个进程启动一个 GPU。
+  行为；YAML 适配器为每个进程可启动多张 GPU。
 
 cluster
   多台机器组成的拓扑组合，``resources/clusters/`` 中的样例通过

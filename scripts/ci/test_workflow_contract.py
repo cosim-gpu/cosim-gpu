@@ -47,11 +47,13 @@ class SelectionTests(unittest.TestCase):
 
     def test_every_image_recipe_is_covered_by_at_least_one_regression(self):
         covered = {
-            image
+            load_recipe(ROOT, image).recipe_file
             for row in self.index.values()
             for image in row["images"]
         }
-        self.assertEqual(covered, set(list_recipes(ROOT)))
+        self.assertEqual(covered, {
+            load_recipe(ROOT, name).recipe_file for name in list_recipes(ROOT)
+        })
 
     def test_manual_selection_builds_only_the_machine_dependencies(self):
         regressions = list_regressions(ROOT)
@@ -77,7 +79,38 @@ class SelectionTests(unittest.TestCase):
                 )
                 self.assertEqual(len(builds), len(plan["simulators"]))
 
-        for image in list_recipes(ROOT):
+        for base in list_recipes(ROOT):
+            with self.subTest(requested=base):
+                expected_regressions = sorted(
+                    name
+                    for name, row in self.index.items()
+                    if any(
+                        image == base or image.split("+", 1)[0] == base
+                        for image in row["images"]
+                    )
+                )
+                expected_recipes = sorted(
+                    {
+                        image
+                        for name in expected_regressions
+                        for image in self.index[name]["images"]
+                    }
+                )
+                expected_simulators = {
+                    sim
+                    for name in expected_regressions
+                    for sim in self.index[name]["builds"]
+                }
+                result = select(self.index, [], requested=base)
+                self.assertEqual(result["regressions"], expected_regressions)
+                self.assertEqual(result["recipes"], expected_recipes)
+                builds = result["simulators"]["include"]
+                self.assertEqual(
+                    {row["simulator"] for row in builds},
+                    expected_simulators,
+                )
+
+        for image in {i for row in self.index.values() for i in row["images"]}:
             with self.subTest(requested=image):
                 expected_regressions = sorted(
                     name
@@ -370,7 +403,9 @@ class SelectionTests(unittest.TestCase):
                 dependencies(resolved),
                 {"simulators": ["qemu", "tt-model"], "images": [image_id]},
             )
-            env, unset, shutdown = runtime_environment(profile, resolved)
+            env, unset, shutdown = runtime_environment(
+                profile, resolved["machines"]
+            )
             self.assertNotIn("COSIM_TEST_GPU_ISA", env)
             self.assertNotIn("COSIM_TEST_HIPFLAGS", env)
             self.assertEqual(unset, [])
@@ -519,6 +554,37 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(
                 runtime_artifact_root(root, "gem5-runtime-1-1", 2), nested
             )
+
+    def test_environment_consumers_propagate_cache_epoch(self):
+        for name in ("build.yml", "image.yml"):
+            for job_id, job in workflow(name)["jobs"].items():
+                steps = job.get("steps", [])
+                if any(
+                    "ci-environment" in step.get("run", "") for step in steps
+                ):
+                    with self.subTest(workflow=name, job=job_id):
+                        self.assertIn(
+                            "COSIM_ENVIRONMENT_CACHE_EPOCH",
+                            job.get("env", {}),
+                        )
+
+    def test_ci_qemu_artifact_uses_artifact_id_for_reruns(self):
+        jobs = workflow("ci.yml")["jobs"]
+        self.assertIn("artifact-id", jobs["build-qemu"].get("outputs", {}))
+        for consumer in ("rust", "regression-runner"):
+            downloads = [
+                step
+                for step in jobs[consumer]["steps"]
+                if step.get("uses", "").startswith(
+                    "actions/download-artifact@"
+                )
+            ]
+            self.assertEqual(len(downloads), 1)
+            self.assertEqual(
+                downloads[0]["with"]["artifact-ids"],
+                "${{ needs.build-qemu.outputs.artifact-id }}",
+            )
+            self.assertEqual(downloads[0]["with"].get("merge-multiple"), "true")
 
 
 if __name__ == "__main__":

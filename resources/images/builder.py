@@ -7,6 +7,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import uuid
@@ -193,6 +194,7 @@ def validate_recipe(
     staged_fetch = stage_result_fetch_playbook(root, validate_stage / "recipe")
     environment = packer_environment(root, tools.qemu_img, validate_stage)
     key_directory, private_key, public_key = create_temporary_ssh_keypair(root)
+    control_path_dir = Path(tempfile.mkdtemp(prefix="cosim-cp-", dir="/tmp"))
     try:
         variables = packer_variables(
             staged_recipe,
@@ -202,6 +204,7 @@ def validate_recipe(
             validate_stage / "fetched",
             validate_stage / "ansible-tmp",
             result_fetch_playbook=staged_fetch,
+            ansible_control_path_dir=control_path_dir,
             ssh_private_key_file=private_key,
             ssh_public_key=public_key,
         )
@@ -210,6 +213,7 @@ def validate_recipe(
             encoding="utf-8",
         )
     except BaseException:
+        shutil.rmtree(control_path_dir, ignore_errors=True)
         shutil.rmtree(key_directory, ignore_errors=True)
         raise
     try:
@@ -236,6 +240,7 @@ def validate_recipe(
         )
     finally:
         variable_file.unlink(missing_ok=True)
+        shutil.rmtree(control_path_dir, ignore_errors=True)
         shutil.rmtree(key_directory, ignore_errors=True)
     print(f"Packer and Ansible configuration is valid: {recipe.identifier}")
 
@@ -295,6 +300,9 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
         key_directory, private_key, public_key = create_temporary_ssh_keypair(
             root
         )
+        control_path_dir = Path(
+            tempfile.mkdtemp(prefix="cosim-cp-", dir="/tmp")
+        )
         try:
             variables = packer_variables(
                 staged_recipe,
@@ -304,6 +312,7 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
                 fetched,
                 ansible_temp,
                 result_fetch_playbook=staged_fetch,
+                ansible_control_path_dir=control_path_dir,
                 ssh_private_key_file=private_key,
                 ssh_public_key=public_key,
                 base_image=base_image,
@@ -314,6 +323,7 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
                 encoding="utf-8",
             )
         except BaseException:
+            shutil.rmtree(control_path_dir, ignore_errors=True)
             shutil.rmtree(key_directory, ignore_errors=True)
             raise
         environment.update({
@@ -385,6 +395,7 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
             )
             raise
         finally:
+            shutil.rmtree(control_path_dir, ignore_errors=True)
             shutil.rmtree(key_directory, ignore_errors=True)
 
 

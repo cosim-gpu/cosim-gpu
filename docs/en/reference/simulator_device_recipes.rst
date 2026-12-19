@@ -74,7 +74,7 @@ files are runtime inputs and are excluded from simulator compilation keys.
    just build-simulator gem5 1
    just build-simulator rocjitsu
    just build-simulator qemu 4 --target=qemu-system-riscv64
-   just run-simulator-recipe rocjitsu
+   python3 -m resources.simulators.cli inspect rocjitsu
 
 Builds use ``scripts/host/dev.sh``. ``COSIM_ENV=host`` and
 ``COSIM_ENV=container`` select the execution environment. ``build-gem5``,
@@ -144,7 +144,13 @@ Composition applies identity, implementation defaults and machine overrides.
 Instances cannot replace identity or recipe-selected entry/model files. Paths
 reject parent traversal and escaping symlinks. Different devices can reference
 the same simulator while keeping separate model files and identities. Each
-instance still launches its own process; build dependencies are deduplicated.
+instance launches one process; build dependencies are deduplicated.
+By default a device backend exposes one device per instance; a multi-device
+backend declares its per-instance limit in ``requirements.max_devices``.
+Multi-device instances default to ``<stem>-<index>.sock`` naming, and can
+optionally override it with ``runtime.socket`` using ``socket``, ``index`` and
+``count``; the command receives per-card sockets and memory regions in
+``devices``.
 
 Selection and builds
 --------------------
@@ -158,9 +164,10 @@ result to the build and CI planners, without checking assets or launching:
    just build-all --machine resources/machines/ubuntu-mi455x.yaml --dry-run
    just build-all --machine resources/machines/ubuntu-mi455x.yaml
 
-``build-all`` without arguments prompts for backends discovered from simulator
-recipes and then for a matching machine selection. Outside a terminal, provide
-``--machine``. Several ``--machine`` arguments combine dependencies. The preview includes the
+``just build-all`` builds the two-GPU rocjitsu machine by default.
+Use ``--machine`` to select other machines. Repeat it to combine dependencies.
+
+The preview includes the
 source modules inferred from boot files, disks, device ROM/model references and
 simulator/image declarations, including image-free machines. Backend
 names can optionally constrain the selection, for example
@@ -172,9 +179,28 @@ Workload compilation belongs to test recipes and is separate from system builds.
 Using rocjitsu
 --------------
 
-``resources/machines/ubuntu-mi455x.yaml`` composes the MI455X device implemented
-by rocjitsu with the ``ubuntu/24.04/x86_64/rocm/10.3`` guest image. This is a
-machine choice, not a backend-to-image rule. MI455X discovery tables,
+``resources/machines/ubuntu-mi455x.yaml`` selects Ubuntu 24.04 and one MI455X.
+This resolves to ``ubuntu/24.04/x86_64/rocm/10.3+hip``. Changing the device
+entry to ``{use: mi455x, devices: 2}`` exposes two GPUs through two VFIO-user
+sockets in one rocjitsu process and adds the ``rccl`` component to the image.
+
+In ``mi455x-pair.yaml``, QEMU attaches both GPUs to one PCIe switch.
+The guest runs one RCCL process per GPU and accesses peer VRAM through PCIe
+BAR mappings. The AllReduce test checks each rank's result and requires
+``via P2P/IPC`` data channels. Inspect ``committed fabric effects`` in
+``session/m0/gpu/output.log`` for the peer reads and writes executed by
+rocjitsu's functional Infinity Fabric model. These records alone do not
+establish native xGMI use in the guest. For per-request evidence, add
+``args: {extra: [--fabric-effect-trace]}`` to the device entry and check
+for ``dropped=0``. Four ranks need more guest RAM. The four-GPU AllReduce
+run used ``memory: 14G``.
+
+.. code-block:: bash
+
+   just build-all --machine resources/machines/mi455x-pair.yaml
+   just test-machine resources/machines/mi455x-pair.yaml
+
+MI455X discovery tables,
 initialization script and IMU generator are declared in
 ``resources/devices/gpu/mi455x/device.toml`` under ``[guest]`` and injected at
 runtime so OS images remain device-free.
@@ -184,7 +210,7 @@ runtime so OS images remain device-free.
    just build-all --machine resources/machines/ubuntu-mi455x.yaml
    just run-topology resources/machines/ubuntu-mi455x.yaml
    just test-regression build/mi455x-regression \
-       build/images/ubuntu/24.04/x86_64/rocm/10.3 \
+       build/images/ubuntu/24.04/x86_64/rocm/10.3+hip \
        ubuntu-mi455x
 
 The selected source is the pinned ``third_party/rocm-systems`` submodule.
@@ -193,6 +219,46 @@ The build uses ``emulation/rocjitsu`` and writes the executable under
 resource directory, with the upstream MIT notice in ``docs/NOTICE.md``; it is not
 copied from the build tree at runtime. CMake/toolchain requirements belong to
 the simulator implementation and are supplied by the shared development image.
+
+.. _sim-rocm-ernic:
+
+Using rocm-ernic
+------------------
+
+``nic/ionic/rocm-ernic`` exports an ionic RNIC through the existing vfio-user
+adapter. The single-machine example is ``resources/machines/ionic.yaml``;
+the pair is ``resources/clusters/ionic-2.yaml``. Device ``args.backend``
+selects the native transport: ``loopback`` by default, or
+``tcp:manager:listen:5000`` and ``tcp:worker:127.0.0.1:5000`` for the pair
+(additional flags can be forwarded through ``args.extra``).
+Concurrent sessions should use different ports.
+
+Guests need at least four online CPUs and matching kernel, ionic DKMS and
+rdma-core provider versions. The NIC-only examples resolve to
+``ubuntu/26.04/x86_64/base/1+rdma`` with the kernel and provider versions pinned
+upstream. The mixed machine in ``resources/machines/mi300x-ionic.yaml`` uses the
+same recipe with AMD firmware, HIP and RCCL. See :ref:`ref-vhost-image-recipe` for
+selection rules.
+
+The mixed guest uses Ubuntu's HIP toolchain and AMD's ROCr 7.1 release for
+Noble. When KFD reports zero GPU caches, the Ubuntu 26.04 build of ROCr
+triggers an assertion during a cache size query.
+
+.. code-block:: bash
+
+   just build-all --machine resources/clusters/ionic-2.yaml
+   just test-machine resources/clusters/ionic-2.yaml
+   just test-machine resources/clusters/mi300x-ionic-2x1.yaml --dry-run
+
+A single guest can install the NIC drivers. The RDMA test requires at least
+two machines and uses ``ibv_rc_pingpong -c`` to verify RC transfers and receive
+buffers. When RDMA endpoints are published, the cross-machine ``rccl`` test
+runs across all cluster GPUs and checks both the AllReduce sum and the
+``NET/IB`` transport. See :ref:`contrib-ci` for the endpoint contract.
+
+The mixed pair allocates 12 GiB of guest RAM per machine to accommodate
+unpacking multi-architecture GPU kernels during RCCL initialization.
+With 4 GiB of simulated VRAM per machine, the two pools need about 32 GiB.
 
 Related pages
 -------------

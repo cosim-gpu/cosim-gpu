@@ -22,3 +22,8 @@
 	path = third_party/ttsim-qemu
 	url = https://github.com/tenstorrent/ttsim-qemu.git
 	shallow = true
+[submodule "third_party/rocm-ernic"]
+	path = third_party/rocm-ernic
+	url = https://github.com/ROCm/rocm-ernic.git
+	branch = develop
+	shallow = true

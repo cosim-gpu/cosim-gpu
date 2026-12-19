@@ -69,6 +69,8 @@ jobs:
   build-qemu:
     name: Build QEMU (x86_64)
     runs-on: ubuntu-24.04
+    outputs:
+      artifact-id: ${{ steps.publish.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: extractions/setup-just@v4
@@ -93,6 +95,7 @@ jobs:
           python3 -c 'import json; print("\n".join(json.load(open("build/qemu/build-targets.json")) + ["build-targets.json"]))' \
             | tar -czhf build/ci-qemu/qemu.tar.gz -C build/qemu -T -
       - uses: actions/upload-artifact@v4
+        id: publish
         with:
           name: ci-qemu-${{ github.run_id }}-${{ github.run_attempt }}
           path: build/ci-qemu/qemu.tar.gz
@@ -118,10 +121,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libjson-c5 \
             libcmocka0 python3-pexpect python3-yaml
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: ci-qemu-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.build-qemu.outputs.artifact-id }}
           path: build/ci-qemu
+          merge-multiple: true
       - name: Restore pinned QEMU
         run: |
           mkdir -p build/qemu
@@ -155,15 +159,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libjson-c5 \
             libcmocka0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: ci-qemu-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.build-qemu.outputs.artifact-id }}
           path: build/ci-qemu
+          merge-multiple: true
       - name: Restore pinned QEMU
         run: |
           mkdir -p build/qemu
           tar -xzf build/ci-qemu/qemu.tar.gz -C build/qemu
           build/qemu/qemu-img --version
+      - name: Build cosim launcher
+        run: scripts/host/dev.sh cargo build --locked -p cosim-cli --bin cosim
       - name: Check command completion and failure handling
         run: |
           mkdir -p artifacts/ci-check/scratch

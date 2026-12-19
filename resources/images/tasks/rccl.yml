@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+- name: Install RCCL and the MPI toolchain for collective tests
+  ansible.builtin.apt:
+    install_recommends: false
+    name:
+      - rccl-dev
+      - mpich
+      - libmpich-dev

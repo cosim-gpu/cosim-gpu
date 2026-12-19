@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+
+machine = "resources/clusters/mi455x-ionic-2x2.yaml"
+overlays = ["overlays/mi455x-ionic-ci.yaml"]
+suite = "rccl"
+
+[environment]
+COSIM_TEST_REQUIRE_RDMA = "1"

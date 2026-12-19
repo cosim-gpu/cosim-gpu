@@ -20,7 +20,7 @@ Device kinds
      - Model details
    * - ``mi300x``
      - ``gem5-mi300x``
-     - gem5 MI300X performance model; one GPU per process
+     - gem5 MI300X performance model
      - :ref:`sim-gem5-pci`, :ref:`sim-gem5-model`
    * - ``qemu-edu``
      - ``qemu-device``
@@ -45,7 +45,7 @@ Device fields
      - Description
    * - ``kind``
      - when no recipe is selected
-     - Built-in ``qemu-device`` or a declared device kind; the MI300X recipe declares its kind
+     - Declared device kind (such as ``qemu-device`` in ``resources/devices/pci/qemu-edu.yaml``); device recipes declare their kind
    * - ``id``
      - no
      - Defaults to the ``use`` name or kind plus an ordinal; an explicit id is kept when count is one
@@ -54,16 +54,16 @@ Device fields
      - Selects a template; count expands one entry into several device processes
    * - ``config``
      - for gem5-mi300x
-     - gem5 configuration file; ``qemu-device`` rejects the field
+     - Device recipe or simulator configuration file
    * - ``runtime.binary``
      - may be supplied by a recipe
      - The MI300X recipe derives its build path from ``host_arch``; bare names use ``PATH``
    * - ``runtime.argv``, ``runtime.command``
      - no
-     - Overrides the adapter command; such commands need ``ready_log``
+     - Overrides the adapter command; requires ``ready_log`` or ``qmp: true``
    * - ``memory_regions``
      - for gem5-mi300x
-     - Exactly one region named ``vram`` with a power-of-two size; ``qemu-device`` rejects private regions
+     - Private shared-memory regions (for example one ``vram`` region with a power-of-two size for MI300X)
    * - ``pci``
      - no
      - vendor_id, device_id, msix_vectors and rom; MI300X values must match the hardware when set
@@ -72,7 +72,7 @@ Device fields
      - Adapter-specific arguments, see :ref:`ref-device-adapters`
    * - ``guest_hints``
      - no
-     - modprobe parameters and cmdline hints; cmdline requires a vHost image or kernel
+     - Kernel ``cmdline`` hints; requires a vHost image or kernel
    * - ``pci.rom``
      - no
      - Host-side option ROM, exposed as the vfio-user client romfile

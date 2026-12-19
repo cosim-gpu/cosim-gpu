@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import csv
 from dataclasses import asdict, dataclass
 import hashlib
+from ipaddress import IPv4Address
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -21,11 +25,15 @@ import pexpect
 from pexpect.fdpexpect import fdspawn
 import yaml
 
-from resources.execution import dependencies, inspect, sources, topology_files
+from resources.execution import (
+    dependencies, input_signature, inspect, sources, topology_files,
+)
 from resources.images.bundle import verify_bundle
 from resources.images.recipe import ImageRecipe, load_recipe
 from resources.images.toolchain import qemu_binary
-from resources.regression import Regression, load_regression
+from resources.regression import (
+    Regression, gpu_count, load_regression, load_suite_regression,
+)
 from resources.simulators.recipe import load_recipe as simulator_recipe
 from scripts.ci.ci_lifecycle import Lifecycle
 from scripts.ci.guest_console import GuestConsole
@@ -58,33 +66,39 @@ def write_json(path: Path, value: object) -> None:
 
 
 def resolve_regression(
-    name: str, launcher: Path | None = None
+    name: str | None = None,
+    launcher: Path | None = None,
+    *,
+    profile: Regression | None = None,
 ) -> tuple[Regression, dict, ImageRecipe]:
-    profile = load_regression(ROOT, name)
+    if profile is None:
+        if not name:
+            raise ValueError("regression name or profile is required")
+        profile = load_regression(ROOT, name)
     resolved = inspect(
         profile.machine, ROOT, launcher=launcher, overlays=profile.overlays
     )
     images = dependencies(resolved)["images"]
+    if len(resolved["machines"]) < profile.min_machines:
+        raise ValueError(
+            f"{profile.name} requires at least {profile.min_machines} machines"
+        )
     if len(images) != 1:
         raise ValueError(
-            f"regression machine must select exactly one guest image: {name}"
+            "regression machine must select exactly one guest image: "
+            f"{profile.name}"
         )
     return profile, resolved, load_recipe(ROOT, images[0])
 
 
 def runtime_environment(
-    profile: Regression, resolved: dict | None = None
+    profile: Regression, machines: list[dict]
 ) -> tuple[dict[str, str], list[str], str]:
     environment: dict[str, str] = {}
     unset: set[str] = set()
     shutdown = profile.shutdown
-    if resolved is not None:
-        devices = [
-            device
-            for machine in resolved["machines"]
-            for device in machine["devices"]
-        ]
-        for device in devices:
+    for machine in machines:
+        for device in machine["devices"]:
             compute = device.get("compute") or {}
             if compute.get("isa"):
                 environment.setdefault("COSIM_TEST_GPU_ISA", compute["isa"])
@@ -117,7 +131,7 @@ def guest_command(
     commands = [
         "set -eu",
         "for _cosim_profile in /etc/profile.d/cosim-*.sh; do "
-        '[ -r "$_cosim_profile" ] && . "$_cosim_profile"; done',
+        'if [ -r "$_cosim_profile" ]; then . "$_cosim_profile"; fi; done',
     ]
     for device_id in devices:
         device_dir = f"{share}/devices/{device_id}"
@@ -201,7 +215,12 @@ def prepare(
         "regression": {
             "name": profile.name,
             "recipe": recipe.identifier,
-            "files": {str(path): sha256(path) for path in sorted(files)},
+            "files": {
+                str(path): (
+                    input_signature(path)[1] if path.is_dir() else sha256(path)
+                )
+                for path in sorted(files)
+            },
         },
         "sources": {},
         "dependencies": plan,
@@ -293,6 +312,31 @@ def prepare(
     return metadata
 
 
+def _cluster_mac(index: int) -> str:
+    return f"52:54:00:00:{index >> 8:02x}:{index & 255:02x}"
+
+
+def _cluster_ip(index: int) -> str:
+    return str(IPv4Address("10.0.0.1") + index)
+
+
+def cluster_environment(machines: list[dict]) -> dict:
+    """Give each guest a control address and contiguous rank range."""
+    total = sum(map(gpu_count, machines))
+    offset = 0
+    result = {}
+    for index, machine in enumerate(machines):
+        result[machine["id"]] = {
+            "COSIM_TEST_MAC": _cluster_mac(index),
+            "COSIM_TEST_IP": _cluster_ip(index),
+            "COSIM_TEST_ROOT_IP": _cluster_ip(0),
+            "COSIM_TEST_GPU_OFFSET": str(offset),
+            "COSIM_TEST_GPU_TOTAL": str(total),
+        }
+        offset += gpu_count(machine)
+    return result
+
+
 def runtime_overlay(
     inputs: Inputs,
     share: Path,
@@ -300,75 +344,154 @@ def runtime_overlay(
     profile: Regression | None = None,
     resolved: dict | None = None,
     recipe: ImageRecipe | None = None,
+    session: Path | None = None,
 ) -> dict:
     if profile is None or resolved is None or recipe is None:
         profile, resolved, recipe = resolve_regression(
             inputs.regression, inputs.launcher
         )
-    if len(resolved["machines"]) != 1:
-        raise ValueError("regression requires one machine per session")
-    machine = resolved["machines"][0]
-    selected = machine["vhost"]
-    image = selected["image"]
-    if not image or image["recipe"] != recipe.identifier:
-        raise ValueError("regression machine must select the requested image")
-    vhost = {
-        "image": None,
-        "runtime": {"binary": str(inputs.qemu)},
-        "serial": {"wait_for": None, "timeout": None},
-        "disks": [
-            {
-                "id": "root",
-                "backing": str(inputs.assets / "disk"),
-                "format": disk_format,
-                "bus": image["root_bus"],
-                "boot": True,
-            }
-        ],
-        "cmdline": image["cmdline"],
-        "args": [
-            *selected["args"],
-            "-virtfs",
-            "local,path="
-            + str(share).replace(",", ",,")
+    machines = []
+    count = len(resolved["machines"])
+    shared = profile.network and count > 1
+    links = {}
+    if shared:
+        # A star of local QEMU hubs gives each guest one private Ethernet NIC.
+        root, *peers = resolved["machines"]
+        links = {(root["id"], m["id"]): i for i, m in enumerate(peers, 1)}
+    for index, machine in enumerate(resolved["machines"]):
+        selected = machine["vhost"]
+        image = selected["image"]
+        if not image or image["recipe"] != recipe.identifier:
+            raise ValueError(
+                "regression machine must select the requested image"
+            )
+        machine_share = share / machine["id"] if count > 1 else share
+        arguments = [
+            *selected["args"], "-virtfs",
+            "local,path=" + str(machine_share).replace(",", ",,")
             + ",mount_tag=cosimci,security_model=none,readonly=on",
-        ],
-    }
-    if inputs.memory is not None:
-        vhost["memory"] = inputs.memory
-    if inputs.cpus is not None:
-        vhost["cpus"] = inputs.cpus
-    if recipe.kernel_file:
-        vhost["kernel"] = str(inputs.assets / recipe.kernel_file)
-    return {
-        "version": 1,
-        "machines": [{"id": machine["id"], "vhost": vhost}],
-    }
-
-
-def stage_device_guests(resolved: dict, share: Path) -> list[str]:
-    staged = []
-    for machine in resolved["machines"]:
-        for device in machine["devices"]:
-            guest = device.get("guest") or {}
-            init_script = guest.get("initialize")
-            if not init_script:
+        ]
+        if shared:
+            mac = _cluster_mac(index)
+            arguments += [
+                "-netdev", "hubport,id=cluster,hubid=0",
+                "-device", f"virtio-net-pci,netdev=cluster,mac={mac}",
+            ]
+        for pair, link_id in links.items():
+            if machine["id"] not in pair:
                 continue
-            target = share / "devices" / device["id"]
-            target.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(Path(init_script), target / "initialize.sh")
-            if device.get("recipe"):
-                identity = (
-                    ROOT
-                    / "resources/devices"
-                    / Path(device["recipe"]).parent
-                    / "device.toml"
-                )
-                if identity.is_file():
-                    shutil.copy2(identity, target / "device.toml")
-            for name, source in guest.get("files", {}).items():
-                shutil.copy2(Path(source), target / name)
-            staged.append(device["id"])
+            side = pair.index(machine["id"])
+            link = str((session or share) / f"ctrl-{link_id}").replace(
+                ",", ",,"
+            )
+            arguments += [
+                "-netdev", f"dgram,id=ctrl{link_id},local.type=unix,"
+                f"local.path={link}-{side},remote.type=unix,"
+                f"remote.path={link}-{1 - side}",
+                "-netdev",
+                f"hubport,id=hub{link_id},hubid=0,netdev=ctrl{link_id}",
+            ]
+        vhost = {
+            "image": None,
+            "runtime": {"binary": str(inputs.qemu)},
+            "serial": {"wait_for": None, "timeout": None},
+            "disks": [{
+                "id": "root", "backing": str(inputs.assets / "disk"),
+                "format": disk_format, "bus": image["root_bus"], "boot": True,
+            }],
+            "cmdline": image["cmdline"], "args": arguments,
+        }
+        if inputs.memory is not None:
+            vhost["memory"] = inputs.memory
+        if inputs.cpus is not None:
+            vhost["cpus"] = inputs.cpus
+        if recipe.kernel_file:
+            vhost["kernel"] = str(inputs.assets / recipe.kernel_file)
+        machines.append({"id": machine["id"], "vhost": vhost})
+    return {"version": 1, "machines": machines}
+
+
+def guest_context(
+    resolved: dict,
+    session: Path,
+    addresses: dict[str, dict[str, str]] | None = None,
+    base_port: int = 18515,
+) -> dict:
+    """Pair published endpoints across machines over the control network."""
+    machines = resolved["machines"]
+    if addresses is None:
+        addresses = cluster_environment(machines)
+    jobs = {m["id"]: [] for m in machines}
+    groups: dict[tuple[str, str], list[tuple[str, dict]]] = {}
+    for machine in machines:
+        mid = machine["id"]
+        for device in machine["devices"]:
+            path = session / mid / device["id"] / "guest.json"
+            if not path.is_file():
+                continue
+            try:
+                for endpoint in json.loads(path.read_text())["endpoints"]:
+                    key = endpoint.pop("type"), endpoint.pop("domain")
+                    groups.setdefault(key, []).append((mid, endpoint))
+            except (KeyError, TypeError, AttributeError) as error:
+                raise ValueError(f"invalid device endpoints: {path}") from error
+
+    if not groups:
+        return {}
+
+    port = base_port
+    for (kind, _domain), group in groups.items():
+        for (server, left), (client, right) in combinations(group, 2):
+            if server == client:
+                continue
+            if port > 65535:
+                raise ValueError("test control ports exceed 65535")
+            job = {"type": kind, "server": left, "client": right, "port": port}
+            jobs[server].append({**job, "listen": True})
+            jobs[client].append({
+                **job, "host": addresses[server]["COSIM_TEST_IP"],
+            })
+            port += 1
+    for mid, tasks in jobs.items():
+        if not tasks:
+            raise ValueError(f"{mid}: no peer in a shared communication domain")
+    return jobs
+
+
+def stage_guest(profile: Regression, machine: dict, share: Path) -> list[str]:
+    share.mkdir(parents=True)
+    files = {**profile.files, "entry.sh": profile.entry}
+    if profile.prepare:
+        files["prepare.sh"] = profile.prepare
+    for name, path in files.items():
+        destination = share / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_dir():
+            shutil.copytree(path, destination)
+        else:
+            shutil.copy2(path, destination)
+
+    staged = []
+    for device in machine["devices"]:
+        guest = device.get("guest") or {}
+        init_script = guest.get("initialize")
+        if not init_script:
+            continue
+        target = share / "devices" / device["id"]
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(Path(init_script), target / "initialize.sh")
+        if device.get("recipe"):
+            identity = (
+                ROOT
+                / "resources/devices"
+                / Path(device["recipe"]).parent
+                / "device.toml"
+            )
+            if identity.is_file():
+                shutil.copy2(identity, target / "device.toml")
+        for name, source in guest.get("files", {}).items():
+            shutil.copy2(Path(source), target / name)
+        staged.append(device["id"])
     return staged
 
 
@@ -428,50 +551,76 @@ def exercise_vhost(
     row: Path,
     inputs: Inputs,
     profile: Regression,
-    resolved: dict,
+    machine: dict,
     staged_devices: list[str],
     program: str,
-) -> None:
-    environment, unset, shutdown = runtime_environment(profile, resolved)
+    network: dict,
+) -> tuple[fdspawn, str]:
+    environment, unset, shutdown = runtime_environment(profile, [machine])
+    environment.update(network)
+    count = gpu_count(machine)
+    environment["COSIM_TEST_GPU_COUNT"] = str(count)
+    if any(
+        (device.get("pci") or {}).get("peer_switch")
+        and len(device["devices"]) == count > 1
+        for device in machine["devices"]
+    ):
+        environment["COSIM_TEST_GPU_P2P"] = "1"
     transport = fdspawn(stream, timeout=inputs.boot_timeout)
     with (row / "console.log").open("wb") as console_log:
         transport.logfile_read = console_log
-        transport.sendline(b"")
-        transport.expect(
-            rb"root@[^\r\n]+[#$] ", timeout=inputs.boot_timeout
-        )
-        console = GuestConsole(transport)
-        console.run(
-            "mkdir -p /mnt/cosim-ci && mount -t 9p "
-            "-o trans=virtio,version=9p2000.L,ro cosimci /mnt/cosim-ci",
-            30,
-        ).require_success()
-        outcome = console.run(
-            guest_command(
-                profile,
-                "/mnt/cosim-ci",
-                program,
-                inputs.test_timeout,
-                devices=staged_devices,
-                environment=environment,
-                unset=unset,
-            ),
-            inputs.test_timeout + 600,
-        )
-        outcome.require_success()
-        workload = next(
-            item for item in profile.workloads if item["name"] == program
-        )
-        if re.search(workload["pass_pattern"].encode(), outcome.output) is None:
-            raise RuntimeError(f"missing verified result for {program}")
-        expected_env = {**environment, **dict.fromkeys(unset, "unset")}
-        for name, value in expected_env.items():
-            expected = f"[COSIM_ENV] {name}={value}".encode()
-            if expected not in outcome.output:
-                raise RuntimeError(f"guest environment not confirmed: {name}")
-        if shutdown == "poweroff":
+        try:
+            transport.sendline(b"")
+            transport.expect(
+                rb"root@[^\r\n]+[#$] ", timeout=inputs.boot_timeout
+            )
+            console = GuestConsole(transport)
+            console.run(
+                "mkdir -p /mnt/cosim-ci && mount -t 9p "
+                "-o trans=virtio,version=9p2000.L,ro cosimci /mnt/cosim-ci",
+                30,
+            ).require_success()
+            outcome = console.run(
+                guest_command(
+                    profile,
+                    "/mnt/cosim-ci",
+                    program,
+                    inputs.test_timeout,
+                    devices=staged_devices,
+                    environment=environment,
+                    unset=unset,
+                ),
+                inputs.test_timeout + 600,
+            )
+            outcome.require_success()
+            workload = next(
+                item for item in profile.workloads if item["name"] == program
+            )
+            if (
+                re.search(workload["pass_pattern"].encode(), outcome.output)
+                is None
+            ):
+                raise RuntimeError(f"missing verified result for {program}")
+            expected_env = {**environment, **dict.fromkeys(unset, "unset")}
+            for name, value in expected_env.items():
+                expected = f"[COSIM_ENV] {name}={value}".encode()
+                if expected not in outcome.output:
+                    raise RuntimeError(
+                        f"guest environment not confirmed: {name}"
+                    )
+        finally:
+            transport.logfile_read = None
+    return transport, shutdown
+
+
+def poweroff_vhost(transport: fdspawn, console_log_path: Path) -> None:
+    with console_log_path.open("ab") as console_log:
+        transport.logfile_read = console_log
+        try:
             transport.sendline(b"systemctl poweroff")
             transport.expect(pexpect.EOF, timeout=60)
+        finally:
+            transport.logfile_read = None
 
 
 def verify_cleanup(session: Path) -> None:
@@ -502,33 +651,33 @@ def run_case(
     result = Result(program)
     session = ROOT / ".cosim" / ("ci-" + uuid.uuid4().hex[:8])
     share = row / "share"
-    share.mkdir()
-    for name, path in profile.files.items():
-        destination = share / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_dir():
-            shutil.copytree(path, destination)
-        else:
-            shutil.copy2(path, destination)
-    if profile.prepare is not None:
-        shutil.copy2(profile.prepare, share / "prepare.sh")
-    shutil.copy2(profile.entry, share / "entry.sh")
-    staged_devices = stage_device_guests(resolved, share)
+    machines = resolved["machines"]
+    multiple = len(machines) > 1
+    network = (
+        cluster_environment(machines)
+        if multiple and profile.network
+        else {}
+    )
+    shares = {m["id"]: share / m["id"] if multiple else share for m in machines}
+    staged = {
+        m["id"]: stage_guest(profile, m, shares[m["id"]]) for m in machines
+    }
     workload = next(
         item for item in profile.workloads if item["name"] == program
     )
     source = ROOT / workload["source"]
-    environment, unset, shutdown = runtime_environment(profile, resolved)
+    environment, unset, _ = runtime_environment(profile, machines)
     vhost_environment = {**environment, **dict.fromkeys(unset)}
     vhost_script = "/mnt/cosim-ci/entry.sh"
     overlay_file = row / "runtime-overlay.yaml"
     overlay_file.write_text(
         yaml.safe_dump(
-            runtime_overlay(inputs, share, disk_format, profile, resolved, recipe)
+            runtime_overlay(
+                inputs, share, disk_format, profile, resolved, recipe, session
+            )
         )
     )
     overlays = [*profile.overlays, overlay_file]
-    machine_id = resolved["machines"][0]["id"]
     command = [
         str(inputs.launcher),
         "run",
@@ -568,22 +717,54 @@ def run_case(
             )
             with lifecycle.own(process):
                 try:
-                    with connect(
-                        session / machine_id / "serial.sock",
-                        process,
-                        inputs.boot_timeout,
-                        lifecycle,
-                    ) as stream:
-                        exercise_vhost(
-                            stream,
-                            row,
-                            inputs,
-                            profile,
-                            resolved,
-                            staged_devices,
-                            program,
-                        )
-                    if shutdown == "poweroff":
+                    with ExitStack() as connections:
+                        streams = {
+                            machine["id"]: connections.enter_context(connect(
+                                session / machine["id"] / "serial.sock",
+                                process,
+                                inputs.boot_timeout, lifecycle,
+                            )) for machine in machines
+                        }
+                        if multiple and profile.network:
+                            jobs = guest_context(resolved, session, network)
+                            for mid, tasks in jobs.items():
+                                write_json(shares[mid] / "context.json", tasks)
+
+                        def exercise_machine(machine):
+                            machine_id = machine["id"]
+                            machine_row = row / machine_id if multiple else row
+                            if multiple:
+                                machine_row.mkdir()
+                            transport, shutdown = exercise_vhost(
+                                streams[machine_id], machine_row, inputs,
+                                profile, machine, staged[machine_id], program,
+                                network.get(machine_id, {}),
+                            )
+                            return (
+                                transport,
+                                machine_row / "console.log",
+                                shutdown,
+                            )
+
+                        with ThreadPoolExecutor(len(machines)) as workers:
+                            completed = list(
+                                workers.map(exercise_machine, machines)
+                            )
+                            # Defer poweroff until every guest completes so
+                            # the root QEMU hub stays up for all peers.
+                            to_poweroff = [
+                                (transport, console_log)
+                                for transport, console_log, shutdown
+                                in completed
+                                if shutdown == "poweroff"
+                            ]
+                            if to_poweroff:
+                                list(workers.map(
+                                    lambda item: poweroff_vhost(*item),
+                                    to_poweroff,
+                                ))
+                        all_poweroff = len(to_poweroff) == len(machines)
+                    if all_poweroff:
                         try:
                             process.wait(timeout=60)
                         except subprocess.TimeoutExpired as error:
@@ -604,6 +785,9 @@ def run_case(
     ) as error:
         result.reason = lifecycle.reason or str(error)
     finally:
+        for link in session.glob("ctrl-*"):
+            if link.is_socket():
+                link.unlink()
         archive(session, row)
         result.elapsed_seconds = round(time.monotonic() - started, 3)
         write_json(row / "verdict.json", asdict(result))
@@ -623,29 +807,47 @@ def execute(lifecycle: Lifecycle) -> int:
     )
     parser.add_argument("--launcher", type=Path, default=launcher_default)
     parser.add_argument("--qemu", type=Path)
-    parser.add_argument("--regression", required=True)
+    parser.add_argument("--regression")
+    parser.add_argument("--machine", type=Path)
+    parser.add_argument("--suite")
     parser.add_argument("--boot-timeout", type=int, default=300)
     parser.add_argument("--test-timeout", type=int, default=300)
     parser.add_argument("--memory")
     parser.add_argument("--cpus", type=int)
     args = parser.parse_args()
+    if bool(args.regression) == bool(args.machine or args.suite):
+        parser.error("specify either --regression or --machine with --suite")
+    if (args.machine is None) != (args.suite is None):
+        parser.error("--machine and --suite must be passed together")
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
     results = []
     try:
         launcher = args.launcher.resolve()
-        profile, resolved, recipe = resolve_regression(
-            args.regression, launcher
-        )
+        if args.regression:
+            profile, resolved, recipe = resolve_regression(
+                args.regression, launcher
+            )
+            regression_name = args.regression
+        else:
+            profile, resolved, recipe = resolve_regression(
+                launcher=launcher,
+                profile=load_suite_regression(ROOT, args.machine, args.suite),
+            )
+            regression_name = profile.name
         args.qemu = args.qemu or qemu_binary(ROOT, recipe.architecture)
         if args.qemu is None:
-            raise ValueError("matching QEMU is missing; run just ci-build-qemu")
+            raise ValueError(
+                "matching QEMU is missing; run "
+                f"`just build-simulator qemu 4 "
+                f"--target=qemu-system-{recipe.architecture}`"
+            )
         inputs = Inputs(
             output=args.output,
             assets=args.assets.resolve(),
             launcher=launcher,
             qemu=args.qemu.resolve(),
-            regression=args.regression,
+            regression=regression_name,
             boot_timeout=args.boot_timeout,
             test_timeout=args.test_timeout,
             memory=args.memory,

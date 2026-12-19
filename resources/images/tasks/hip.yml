@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+- name: Install AMD firmware and the distribution HIP toolchain
+  ansible.builtin.apt:
+    update_cache: true
+    install_recommends: false
+    name:
+      - build-essential
+      - pciutils
+      - linux-firmware-amd-graphics
+      - rocminfo
+      - hipcc
+      - libamdhip64-dev
+
+# Ubuntu's ROCr asserts when KFD reports no GPU caches under simulation.
+- name: Trust the AMD repository key for ROCr
+  ansible.builtin.get_url:
+    url: https://repo.radeon.com/rocm/rocm.gpg.key
+    dest: /etc/apt/keyrings/rocm.asc
+    mode: '0644'
+
+- name: Configure the AMD release repository
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [signed-by=/etc/apt/keyrings/rocm.asc]
+      {{ cosim_recipe_variables.rocm_repository }}
+    filename: rocm
+
+- name: Install AMD's ROCr runtime
+  ansible.builtin.apt:
+    name: hsa-rocr
+    install_recommends: false
+
+- name: Prefer the release runtime for HSA applications
+  ansible.builtin.copy:
+    dest: /etc/ld.so.conf.d/00-cosim-rocr.conf
+    content: "/opt/rocm/lib\n"
+    mode: '0644'
+
+- name: Verify the running kernel has AMDGPU and KFD
+  ansible.builtin.shell: |
+    set -eu
+    ldconfig
+    ldd "$(command -v rocminfo)" | grep -F '/opt/rocm'
+    modinfo amdgpu >/dev/null
+    grep -qx CONFIG_HSA_AMD=y /boot/config-$(uname -r)
+    hipcc --version
+  changed_when: false

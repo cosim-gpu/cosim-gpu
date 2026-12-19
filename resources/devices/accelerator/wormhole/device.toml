@@ -5,4 +5,5 @@ root_bus = true
 vendor_id = 0x1e52
 device_id = 0x401e
 [guest]
+software = ["tt-kmd/wormhole"]
 initialize = "initialize.sh"

@@ -44,7 +44,6 @@
           - gpg
           - git
           - vim
-          - python3-pip
           - pciutils
 
     - name: Create the APT keyring directory
@@ -150,10 +149,14 @@
               for kernel {{ cosim_recipe_variables.kernel_release }}; inspect the
               build log output above.
 
-    - name: Install the ROCm stack
+    - name: Install the ROCm HIP runtime and compiler
       ansible.builtin.apt:
         state: present
-        name: rocm
+        install_recommends: false
+        name: rocm-hip-runtime-dev
+
+    - name: Install RCCL and the MPI toolchain
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.rccl }}"
 
     - name: Configure root autologin on the serial console
       ansible.builtin.import_tasks: "{{ cosim_provision_files.serial_console }}"
@@ -247,55 +250,17 @@
         mode: "0644"
         content: "{{ amdgpu_module_info.stdout }}\n"
 
-    - name: Install Python GPU packages
-      ansible.builtin.apt:
-        state: present
-        name:
-          - python3-pip
-
-    - name: Install PyTorch for ROCm
-      ansible.builtin.command:
-        argv:
-          - pip3
-          - install
-          - --break-system-packages
-          - torch
-          - torchvision
-          - torchaudio
-          - --index-url
-          - "{{ cosim_recipe_variables.pytorch_index_url }}"
-      changed_when: true
-
     - name: Record installed packages
       ansible.builtin.shell:
         cmd: "dpkg-query -W -f='${Package}\t${Version}\n' > /home/gem5/image-packages.tsv"
       changed_when: false
-
-    - name: Record installed Python packages
-      ansible.builtin.command:
-        argv:
-          - python3
-          - -m
-          - pip
-          - list
-          - --format=json
-      register: python_packages
-      changed_when: false
-
-    - name: Save installed Python packages
-      ansible.builtin.copy:
-        dest: /home/gem5/python-packages.json
-        owner: root
-        group: root
-        mode: "0644"
-        content: "{{ python_packages.stdout }}\n"
 
     - name: Record the ROCm compiler version
       ansible.builtin.shell:
         cmd: /opt/rocm/bin/hipcc --version > /home/gem5/hipcc-version.txt
       changed_when: false
 
-    - name: Clean package and pip caches
+    - name: Clean package caches
       ansible.builtin.shell:
-        cmd: apt-get clean && rm -rf /root/.cache/pip && fstrim -av
+        cmd: apt-get clean && fstrim -av
       changed_when: true

@@ -1,12 +1,13 @@
 <div align="center">
   <h1 align="center">Cosim-GPU</h1>
-  <p><strong>使用 QEMU 和 gem5 进行 YAML 配置的 AMD MI300X GPU 联合仿真</strong></p>
+  <p><strong>基于 QEMU 和 rocjitsu 的多卡、多机 GPU 联合仿真</strong></p>
 </div>
 
 <p align="center">
   <img alt="Linux x86_64 与 ARM64" src="https://img.shields.io/badge/Linux-x86%5F64%20%7C%20ARM64-FCC624?logo=linux&amp;logoColor=black">
   <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust&amp;logoColor=white">
   <img alt="QEMU Device Model" src="https://img.shields.io/badge/QEMU-vfio--user-FF6600">
+  <img alt="rocjitsu MI455X" src="https://img.shields.io/badge/rocjitsu-MI455X-ED1C24">
   <img alt="gem5 MI300X" src="https://img.shields.io/badge/gem5-MI300X-6f42c1">
   <img alt="ROCm HIP" src="https://img.shields.io/badge/ROCm-HIP-ED1C24">
   <img alt="Apache 2.0 许可证" src="https://img.shields.io/badge/license-Apache--2.0-34a853">
@@ -23,15 +24,20 @@
   <a href="https://gevico.github.io/cosim-gpu/zh/architecture/">整体架构</a>
 </p>
 
-使用 YAML 描述 QEMU 和 Device Model 配置，再用 Rust <code>cosim</code> 启动会话。
-Host 运行 Host-side QEMU 和独立的 gem5 或 QEMU Device Model 进程。QEMU 使用 KVM
-或 TCG 启动 vHost 操作系统，并通过 libvfio-user 支持的 **vfio-user** 接口向
-vHost 提供 vGPU/vGPGPU。
+使用 YAML 描述机器、设备和集群，用 Rust `cosim` 启动会话。默认 GPU 后端是
+**rocjitsu**。每台机器由一个 QEMU 运行 Linux 客户机，一个 rocjitsu 进程
+通过 vfio-user 提供同一组 MI455X。gem5 继续用于 MI300X 和时序研究。
 
-## 动态演示
+| 场景 | 拓扑 | RCCL 数据通道 |
+|---|---|---|
+| 默认单机双卡 | [mi455x-pair.yaml](resources/machines/mi455x-pair.yaml) | 机内 P2P/IPC |
+| 双机四卡 | [mi455x-2x2.yaml](resources/clusters/mi455x-2x2.yaml) | 机内 P2P/IPC，跨机 NET/Socket |
 
-使用 YAML 描述单台机器或多台机器。每个 vHost 在 Host 上拥有独立的 QEMU 进程、
-GPU Device Model 和共享内存池。
+多机回归在同一台宿主机上运行多个客户机。测试运行器为 RCCL 建立私有以太网。
+Ionic RDMA 使用独立的网卡拓扑和测试。
+
+<details>
+<summary>gem5 的 MI300X 拓扑示意图</summary>
 
 <table>
   <tr>
@@ -39,22 +45,24 @@ GPU Device Model 和共享内存池。
       <h3>单节点多卡</h3>
       <p><strong>1 个 vHost · 8 个 MI300X<br>96 GiB 内存池</strong></p>
       <img src="docs/images/readme/single-node-multi-gpu.gif" width="440"
-           alt="一个 QEMU vHost 连接八个 gem5 MI300X 进程，
+           alt="一个 QEMU vHost 连接八张 MI300X，
                 内存池包含 32 GiB 内存和八个 8 GiB 显存区域。">
       <p><a href="resources/machines/gpu-8.yaml">gpu-8.yaml</a>
-         为每个 GPU 启动独立的 gem5 进程。</p>
+         用一个 gem5 进程模拟八张 GPU。</p>
     </td>
     <td width="50%" align="center" valign="top">
       <h3>多节点多卡</h3>
       <p><strong>4 个 vHost · 32 个 MI300X<br>4 × 96 GiB 内存池</strong></p>
       <img src="docs/images/readme/multi-node-multi-gpu.gif" width="440"
            alt="拓扑展开为四个独立的 QEMU vHost，
-                每台机器包含八个 gem5 MI300X 进程和独立的内存池。">
+                每台机器包含八张 MI300X 和独立的内存池。">
       <p><a href="resources/clusters/cluster-4x8.yaml">cluster-4x8.yaml</a>
          通过 <code>count: 4</code> 在同一个本地会话中创建四台独立机器。</p>
     </td>
   </tr>
 </table>
+
+</details>
 
 ### QEMU ↔ gem5：控制消息与共享内存
 
@@ -79,6 +87,8 @@ flowchart LR
 
     subgraph Host 操作系统
         CLI --> H[Host-side QEMU]
+        CLI --> R[rocjitsu MI455X]
+        H <-->|vfio-user| R
         CLI --> G[gem5 MI300X Device Model]
         CLI --> Q[QEMU Device Model]
         H <-->|vfio-user / libvfio-user| G
@@ -95,18 +105,16 @@ flowchart LR
 
 ## 快速入门
 
+在启用 KVM 的 x86_64 宿主机上构建一次，单机和双机复用同一份镜像。
+
 ~~~bash
-# 在带 KVM 的 x86_64 Host 上构建工具链和 vHost 镜像
+just build-all --dry-run
 just build-all
-just run-topology resources/machines/single-gpu.yaml
+just test-machine
+just test-machine resources/clusters/mi455x-2x2.yaml
 ~~~
 
-首次构建镜像时会使用 `resources/images/` 中选定的配方，并将验证后的磁盘与内核
-保存在 `build/images/`。可以先检查解析后的配方和启动命令，不构建镜像或启动进程：
-
-~~~bash
-just run-topology resources/machines/single-gpu.yaml --dry-run
-~~~
+运行 `just run-topology` 可交互启动默认双卡客户机。使用 `--machine` 可显式选择构建目标。
 
 ### 拓扑示例
 

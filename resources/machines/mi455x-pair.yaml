@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - vhosts/qemu.yaml
+  - devices/gpu/mi455x/rocjitsu.yaml
+templates:
+  mi455x-pair:
+    vhost: {use: vhost-x86, image: ubuntu/24.04/x86_64, root_bus: virtio}
+    devices:
+      - {id: gpu, use: mi455x, devices: 2}
+machines:
+  - {id: m0, use: mi455x-pair}

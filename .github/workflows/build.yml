@@ -106,6 +106,7 @@ jobs:
       COSIM_ENV: container
       COSIM_DEV_IMAGE: cosim-dev:ci
       COSIM_BUILD_IMAGE_ID: ${{ needs.environment.outputs.image-id }}
+      COSIM_ENVIRONMENT_CACHE_EPOCH: ${{ vars.COSIM_ENVIRONMENT_CACHE_EPOCH || '1' }}
       COSIM_SIMULATOR_CACHE_EPOCH: ${{ vars.COSIM_SIMULATOR_CACHE_EPOCH || '1' }}
       SIMULATOR: ${{ matrix.simulator }}
       TARGETS: ${{ matrix.targets }}

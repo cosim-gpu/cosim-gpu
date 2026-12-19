@@ -31,7 +31,7 @@ vHost
 Device
   A natively running process that provides a PCI device to its machine's vHost
   over vfio-user. Devices start through the ``gem5-mi300x`` or
-  ``qemu-device`` adapter; the MI300X adapter runs one GPU per process.
+  ``qemu-device`` adapter; the MI300X adapter supports multiple GPUs per process.
 
 Session
   The resource tree created by ``cosim run``: run directory, shared-memory pool

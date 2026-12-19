@@ -192,6 +192,7 @@ def packer_variables(
     ansible_temp: Path,
     *,
     result_fetch_playbook: Path,
+    ansible_control_path_dir: Path,
     ssh_private_key_file: Path,
     ssh_public_key: str,
     base_image: str | None = None,
@@ -217,6 +218,7 @@ def packer_variables(
         "result_fetch_playbook": str(result_fetch_playbook),
         "ansible_command": str(ansible),
         "ansible_tmp_dir": str(ansible_temp),
+        "ansible_control_path_dir": str(ansible_control_path_dir),
         "ansible_variables": ansible_variables(recipe, fetched),
     }
 
@@ -229,6 +231,7 @@ def ansible_variables(recipe: ImageRecipe, fetched: Path) -> dict:
             "architecture": recipe.architecture,
             "software": recipe.software,
             "software_release": recipe.software_release,
+            "components": list(recipe.components),
         },
         "cosim_recipe_variables": recipe.variables,
         "cosim_provision_files": {

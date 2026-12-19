@@ -4,16 +4,24 @@ recipe:
   simulator: rocjitsu
   kind: rocjitsu-mi455x
   model: rocjitsu-model.yaml
-  ready_log: 'vfu: serving AMD Instinct MI455X on {{ socket }}'
+  ready_log: 'vfu: serving AMD Instinct MI455X on {{ devices[0].socket }}'
   runtime:
     command: |
-      {{ [entry, "--model-config", config, "--output-config", node_dir ~ "/model.json", "--vfio-socket", socket] | tojson }}
+      {{ ([entry, "--model-config", config, "--output-config", node_dir ~ "/model.json", "--vfio-socket"]
+          + (devices | map(attribute="socket") | list)
+          + (["--extra"] + args.extra if args.extra else [])) | tojson }}
   defaults:
     memory_regions: []
+    pci:
+      peer_switch: true
   requirements:
+    max_devices: 32
     memory_map: false
     regions: {}
-  parameters: {}
+  parameters:
+    extra:
+      type: string-list
+      default: []
 templates:
   mi455x:
     recipe: gpu/mi455x/rocjitsu

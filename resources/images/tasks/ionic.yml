@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# Install the matching RDMA verbs userspace and verify the stock kernel ships
+# ionic and ionic_rdma (covers RC queue pairs, including RCCL NET/IB and
+# ibv_rc_pingpong, without replacing the distribution kernel or building ionic
+# out of tree).
+- name: Install the upstream verbs provider and verify stock Ionic modules
+  vars:
+    provider_version: >-
+      {{ lookup('ansible.builtin.file', cosim_provision_files.guest_contract)
+         | regex_search('(?m)^RDMA_CORE_VERSION=(.+)$', '\1') | first }}
+    target_kernel: "{{ kernel_release | default(ansible_facts['kernel']) }}"
+  block:
+    - name: Install RDMA verbs packages, pciutils, and iproute2
+      ansible.builtin.apt:
+        update_cache: true
+        install_recommends: false
+        name:
+          - pciutils
+          - rdma-core
+          - ibverbs-utils
+          - libibverbs-dev
+          - iproute2
+
+    - name: Check the installed provider version
+      ansible.builtin.command: dpkg-query -W -f=${Version} rdma-core
+      register: provider
+      changed_when: false
+      failed_when: provider.stdout.split('-')[0] != provider_version
+
+    - name: Verify the target kernel provides ionic and ionic_rdma
+      ansible.builtin.command: "modinfo -k {{ target_kernel }} {{ item }}"
+      changed_when: false
+      loop:
+        - ionic
+        - ionic_rdma

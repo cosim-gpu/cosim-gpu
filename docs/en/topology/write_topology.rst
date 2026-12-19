@@ -166,6 +166,29 @@ Validating, previewing and running
 - ``--assets`` and a real session start check that files such as ``runtime.binary``, ``config`` and ``pci.rom`` exist.
 - Starting a session requires Linux glibc and ``setpriv``; other systems use the development container, see :ref:`gs-platform-container`.
 
+File naming conventions
+-----------------------
+
+New topology, regression, and image task files follow these conventions
+(avoid ``-pair``, which is ambiguous between two GPUs and two machines, and
+avoid ``-<N>g``, which can be misread as memory size):
+
+- ``resources/machines/``: ``<device>[-<nic>][-<count>].yaml`` (omit
+  ``-<count>`` for a single device, e.g. ``ionic.yaml``,
+  ``mi300x-ionic.yaml``, ``mi455x-ionic-2.yaml``).
+- ``resources/clusters/``: ``<device>[-<nic>]-<nodes>x<gpus>.yaml`` (use
+  ``-<nodes>`` when there are no GPUs, e.g. ``ionic-2.yaml``,
+  ``mi300x-ionic-2x1.yaml``, ``mi455x-ionic-2x2.yaml``).
+- ``tests/regressions/``: ``<os>-<device>[-<nic>].toml`` (e.g.
+  ``ubuntu-ionic.toml``, ``ubuntu-mi455x-ionic.toml``).
+- ``tests/regressions/overlays/``: ``<device>[-<nic>]-<purpose>.yaml`` (e.g.
+  ``mi300x-ci.yaml``, ``mi455x-ionic-ci.yaml``).
+- ``resources/images/tasks/``: ``<component>.yml`` without a distribution
+  prefix (e.g. ``hip.yml``, ``rccl.yml``, ``ionic.yml``).
+
+Existing historical filenames such as ``single-gpu.yaml``, ``tcg-pair.yaml``,
+``ubuntu-mi455x.yaml``, and ``mi455x-pair.yaml`` are kept for compatibility.
+
 Sources and evidence
 --------------------
 

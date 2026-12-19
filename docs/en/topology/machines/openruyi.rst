@@ -51,19 +51,23 @@ Choose a run directory that does not yet exist:
       --run-dir build/openruyi-session --pool-dir build/openruyi-session/memory \
       --ready-timeout 900
 
-Connect to ``build/openruyi-session/m0/serial.sock``. The provisioned regression
-image logs in as root automatically:
+Connect to ``build/openruyi-session/m0/serial.sock``. The provisioned image logs
+in as root automatically. Stage ``resources/devices/gpu/mi300x/`` (or run
+``initialize.sh`` with ``COSIM_DEVICE_DIR`` pointing to the staged
+``device.toml`` and ``ip_discovery`` files), then run:
 
 .. code-block:: sh
 
-    modprobe amdgpu
+    COSIM_DEVICE_DIR=/path/to/staged/mi300x bash /path/to/staged/mi300x/initialize.sh
     rocm-smi
     rocm-smi --showid --showbus --showmeminfo vram
     hipcc --offload-arch=gfx942 -O2 program.hip -o program
     ./program
 
-The recipe supplies model-specific modprobe options and sets the compiler path
-in the login environment.
+The image stays device-free and sets the compiler path in the login
+environment, while ``resources/devices/gpu/mi300x/initialize.sh`` installs
+``ip_discovery.bin`` and loads ``amdgpu`` with the MI300X parameters (automated
+over 9p by ``just test-regression``).
 The launcher uses a fresh disk overlay for each session.
 
 The command above uses a disk-backed shared pool. Allow at least 8 GiB disk

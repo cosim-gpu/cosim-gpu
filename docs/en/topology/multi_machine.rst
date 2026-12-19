@@ -6,14 +6,29 @@
 Multi-machine topologies
 ========================
 
-A multi-machine topology is a document whose ``machines`` list holds several machine entries, or one entry expanded with ``count``. It is still "several independent single machines": each machine has its own host, device processes, memory pool, run subdirectory and disk overlays, and machines have no network or interconnect model between them.
+Define several machines in the ``machines`` list or expand one entry with ``count``. Each machine has its own host, device processes, memory pool, run subdirectory and disk overlays.
+
+Start with the two-guest rocjitsu example. Both guests run on one physical
+host, use 8 GiB of shared memory each and reuse the single-machine image and
+two-GPU template.
+
+.. code-block:: bash
+
+   just build-all
+   just test-machine resources/clusters/mi455x-2x2.yaml
+
+The RCCL regression adds a private virtio Ethernet network. Each guest runs
+two ranks. All four ranks compute ``1 + 2 + 3 + 4 = 10`` together. Check each
+guest's ``console.log`` for local ``via P2P/IPC`` and inter-guest
+``via NET/Socket`` channels. Direct ``just run-topology`` launches omit the
+test network.
 
 Multi-machine semantics
 -----------------------
 
 - Each machine independently selects its vHost, image, device list and pool size.
 - Machines do not wait for each other: a host exiting with status 0 ends only its own machine, and the other machines keep running.
-- There is no NIC, switch, XGMI or cross-machine DMA model between machines; multi-node network data models live in the separate SST experiments, see :ref:`appendix-sst-and-placement`.
+- Device simulators handle cross-machine communication. In ``resources/clusters/ionic-2.yaml``, the rocm-ernic TCP manager and worker connect the two machines' Ionic NICs. See :ref:`appendix-sst-and-placement` for the separate SST experiments.
 - ``placement.agent`` is parsed and stored, but ``cosim run`` rejects remote placement before creating any resource.
 
 count expansion
@@ -34,6 +49,10 @@ Cluster samples
      - Machines
      - Composition
      - Notes
+   * - ``mi455x-2x2.yaml``
+     - 2
+     - 8 GiB RAM and two MI455X GPUs per machine
+     - One rocjitsu process per machine, four RCCL ranks in total
    * - ``cluster-4x8.yaml``
      - 4 (``m0`` to ``m3``)
      - 32 GiB RAM + 8 × 8 GiB VRAM = 96 GiB pool each

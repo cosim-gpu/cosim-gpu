@@ -32,6 +32,8 @@ class Regression:
     unset: list[str]
     shutdown: str | None
     inputs: list[Path]
+    min_machines: int = 1
+    network: bool = False
 
 
 def list_regressions(workspace: Path) -> list[str]:
@@ -57,9 +59,68 @@ def load_regression(workspace: Path, name: str) -> Regression:
     return load_profile(workspace, regression_path(workspace, name))
 
 
+def load_suite_regression(
+    workspace: Path, machine: Path, suite: str
+) -> Regression:
+    workspace = workspace.resolve()
+    machine_rel = machine.resolve().relative_to(workspace).as_posix()
+    return _build_regression(
+        workspace,
+        suite,
+        {"machine": machine_rel, "suite": suite},
+        workspace,
+    )
+
+
+def gpu_count(machine: dict) -> int:
+    return sum(
+        len(device["devices"]) for device in machine["devices"]
+        if (device.get("compute") or {}).get("isa")
+    )
+
+
+def matching_suites(workspace: Path, machines: list[dict]) -> list[str]:
+    """Every guest running the suite must meet its local requirements."""
+    fewest_gpus = min(map(gpu_count, machines), default=0)
+    total_gpus = sum(map(gpu_count, machines))
+    matches = []
+    specs = {}
+    for path in sorted((workspace / "tests/recipes").glob("*/recipe.toml")):
+        spec = tomllib.loads(path.read_text())
+        required = set(spec.get("requires", ()))
+        if not required or len(machines) < spec.get("min_machines", 1):
+            continue
+        if fewest_gpus < spec.get("min_gpus", 0):
+            continue
+        if total_gpus < spec.get("min_total_gpus", 0):
+            continue
+        if all(required <= machine["software"] for machine in machines):
+            name = path.parent.name
+            matches.append(name)
+            specs[name] = spec
+    matched = set(matches)
+    return [
+        name for name in matches
+        if not (set(specs[name].get("superseded_by", ())) & matched)
+    ]
+
+
 def load_profile(workspace: Path, profile: Path) -> Regression:
     workspace = workspace.resolve()
     data = tomllib.loads(profile.read_text())
+    return _build_regression(
+        workspace, profile.stem, data, profile.parent, profile_input=profile
+    )
+
+
+def _build_regression(
+    workspace: Path,
+    profile_name: str,
+    data: dict,
+    base_dir: Path,
+    *,
+    profile_input: Path | None = None,
+) -> Regression:
     required = {"machine", "suite"}
     optional = {"overlays", "prepare", "shutdown", "environment", "unset"}
     if not required <= set(data) or set(data) - required - optional:
@@ -70,11 +131,27 @@ def load_profile(workspace: Path, profile: Path) -> Regression:
         raise ValueError("suite escapes test library")
     suite_file = contained(directory, "recipe.toml")
     suite = tomllib.loads(suite_file.read_text())
-    if set(suite) - {"entry", "files", "workloads", "environment", "unset"}:
+    if set(suite) - {
+        "entry", "files", "workloads", "environment", "unset",
+        "requires", "min_gpus", "min_total_gpus", "superseded_by",
+        "min_machines", "network",
+    }:
         raise ValueError("unknown test suite fields")
+    superseded = suite.get("superseded_by", [])
+    if not isinstance(superseded, list) or any(
+        not isinstance(item, str) for item in superseded
+    ):
+        raise ValueError("superseded_by must be a list of suite names")
+    network = suite.get("network", False)
+    if type(network) is not bool:
+        raise ValueError("network must be a boolean")
     workloads = suite["workloads"]
     names = set()
-    inputs = [profile, suite_file]
+    inputs = (
+        [suite_file]
+        if profile_input is None
+        else [profile_input, suite_file]
+    )
     for workload in workloads:
         if set(workload) != {"name", "source", "pass_pattern"}:
             raise ValueError("workload requires name, source and pass_pattern")
@@ -114,10 +191,10 @@ def load_profile(workspace: Path, profile: Path) -> Regression:
         not isinstance(item, str) for item in raw_overlays
     ):
         raise ValueError("overlays must be a list of relative paths")
-    overlays = tuple(contained(profile.parent, item) for item in raw_overlays)
+    overlays = tuple(contained(base_dir, item) for item in raw_overlays)
     machine = contained(workspace, data["machine"])
     prepare = (
-        contained(profile.parent, data["prepare"])
+        contained(base_dir, data["prepare"])
         if data.get("prepare")
         else None
     )
@@ -126,7 +203,7 @@ def load_profile(workspace: Path, profile: Path) -> Regression:
     if prepare is not None:
         extra_inputs.append(prepare)
     return Regression(
-        profile.stem,
+        profile_name,
         machine,
         overlays,
         prepare,
@@ -137,4 +214,6 @@ def load_profile(workspace: Path, profile: Path) -> Regression:
         unset,
         shutdown,
         inputs + extra_inputs,
+        suite.get("min_machines", 1),
+        network,
     )

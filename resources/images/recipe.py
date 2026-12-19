@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 import re
 import tomllib
@@ -45,6 +46,8 @@ class ImageRecipe:
     result_files: tuple[ResultFile, ...]
     kernel_file: str | None
     provision_files: dict[str, Path]
+    components: tuple[str, ...] = ()
+    provides: frozenset[str] = frozenset()
 
     def output_path(self, workspace: Path) -> Path:
         return workspace / "build" / "images" / self.identifier
@@ -79,7 +82,13 @@ def load_recipe(workspace: Path, identifier: str) -> ImageRecipe:
         raise RecipeError(
             f"unsupported recipe architecture {architecture!r}"
         )
-    recipe_file = workspace / "resources/images/recipes" / safe_identifier
+    software_release, *selected = software_release.split("+")
+    if software_release in {"", ".", ".."} or selected != sorted(set(selected)):
+        raise RecipeError(f"invalid image components: {identifier}")
+    recipe_file = (
+        workspace / "resources/images/recipes"
+        / safe_identifier.with_name(software_release)
+    )
     recipe_file = recipe_file / "recipe.toml"
     if not recipe_file.is_file():
         raise RecipeError(f"image recipe not found: {identifier}")
@@ -96,7 +105,18 @@ def load_recipe(workspace: Path, identifier: str) -> ImageRecipe:
     _require(data, "schema", int)
     if data["schema"] != 2:
         raise RecipeError(f"unsupported recipe schema {data['schema']}")
-    _only(data, {"schema", "base", "provision", "result"}, "recipe")
+    _only(data, {
+        "schema", "base", "provision", "result", "software", "components"
+    }, "recipe")
+    capabilities = _mapping(data, "software") if "software" in data else {}
+    _only(capabilities, {"provides"}, "software")
+    provides = capabilities.get("provides", [])
+    if not isinstance(provides, list) or any(
+        not isinstance(value, str) or not value for value in provides
+    ):
+        raise RecipeError(
+            "software.provides must be a list of capability names"
+        )
 
     base = _mapping(data, "base")
     _only(base, {"url", "sha256", "format"}, "base")
@@ -149,7 +169,38 @@ def load_recipe(workspace: Path, identifier: str) -> ImageRecipe:
         for name, value in variables.items()
     ):
         raise RecipeError("provision.variables must map names to strings")
-    provision_files_data = _mapping(provision, "files")
+    components = data.get("components", {})
+    if not isinstance(components, dict) or set(selected).difference(components):
+        raise RecipeError(f"unknown image component in {identifier}")
+    provision_files_data = _mapping(provision, "files").copy()
+    graph = TopologicalSorter()
+    for name, spec in components.items():
+        if not re.fullmatch(r"[\w-]+", name, re.ASCII) or not isinstance(
+            spec, dict
+        ):
+            raise RecipeError(f"invalid image component {name!r}")
+        _only(spec, {"requires", "files", "min_gpus"}, name)
+        if "min_gpus" in spec:
+            _require(spec, "min_gpus", int)
+        _require(spec, "requires", list)
+        requires = spec["requires"]
+        files = _mapping(spec, "files")
+        if name not in files or not requires or not all(
+            isinstance(item, str) and item for item in requires
+        ):
+            raise RecipeError(f"invalid requirements or task for {name}")
+        deps = set(requires) & components.keys()
+        graph.add(name, *sorted(deps))
+        if name in selected:
+            if not deps.issubset(selected):
+                raise RecipeError(f"missing component dependency for {name}")
+            if files.keys() & provision_files_data.keys():
+                raise RecipeError(f"duplicate provision file in {name}")
+            provision_files_data.update(files)
+    try:
+        order = tuple(name for name in graph.static_order() if name in selected)
+    except CycleError as error:
+        raise RecipeError(f"cyclic image components: {error}") from error
     provision_files = {
         name: workspace / _relative_path(path, f"provision.files.{name}")
         for name, path in provision_files_data.items()
@@ -159,7 +210,6 @@ def load_recipe(workspace: Path, identifier: str) -> ImageRecipe:
         raise RecipeError(
             "provision.files must map names to workspace-relative paths"
         )
-
     result = _mapping(data, "result")
     _only(result, {"kernel", "files"}, "result")
     kernel_file = result.get("kernel")
@@ -235,6 +285,8 @@ def load_recipe(workspace: Path, identifier: str) -> ImageRecipe:
         result_files=tuple(result_files),
         kernel_file=kernel_file,
         provision_files=provision_files,
+        components=order,
+        provides=frozenset(provides + selected),
     )
 
 

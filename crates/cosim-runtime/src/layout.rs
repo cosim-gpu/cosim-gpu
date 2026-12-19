@@ -2,6 +2,7 @@
 
 //! Names of every directory and file a session creates.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
@@ -83,12 +84,25 @@ impl SessionLayout {
     /// Metadata files contain a dot, which identifiers cannot, so only the
     /// pool subdirectory and vHost paths are reserved.
     pub fn check_identifiers(topology: &Topology) -> Result<()> {
+        let probe = Self {
+            run_dir: PathBuf::from("/session"),
+            pool_dir: PathBuf::from("/pool"),
+        };
         for machine in &topology.machines {
             ensure!(
                 !machine.id.as_str().eq_ignore_ascii_case(POOL_SUBDIRECTORY),
                 "machine identifier {} is reserved by the session layout",
                 machine.id
             );
+            let mut endpoints = BTreeMap::new();
+            for (path, owner) in [
+                (probe.vhost_qmp(&machine.id), "vhost qmp".to_owned()),
+                (probe.vhost_serial(&machine.id), "vhost serial".to_owned()),
+            ] {
+                if let Some(name) = path.file_name() {
+                    endpoints.insert(name.to_string_lossy().to_ascii_lowercase(), owner);
+                }
+            }
             for device in &machine.devices {
                 ensure!(
                     !matches!(
@@ -99,6 +113,41 @@ impl SessionLayout {
                     device.id,
                     machine.id
                 );
+                let qmp = probe.device_qmp(&machine.id, &device.id);
+                if let Some(name) = qmp.file_name() {
+                    let key = name.to_string_lossy().to_ascii_lowercase();
+                    if let Some(previous) =
+                        endpoints.insert(key, format!("device {} qmp", device.id))
+                    {
+                        anyhow::bail!(
+                            "socket {} for device {} in {} collides with {previous}",
+                            name.to_string_lossy(),
+                            device.id,
+                            machine.id
+                        );
+                    }
+                }
+            }
+            for device in &machine.devices {
+                let base = probe.device_socket(&machine.id, &device.id);
+                let sockets = device
+                    .adapter
+                    .sockets(device, &base)
+                    .with_context(|| format!("device {} in {}", device.id, machine.id))?;
+                for socket in sockets {
+                    let name = socket
+                        .file_name()
+                        .context("device socket path requires a filename")?;
+                    let key = name.to_string_lossy().to_ascii_lowercase();
+                    if let Some(previous) = endpoints.insert(key, format!("device {}", device.id)) {
+                        anyhow::bail!(
+                            "socket {} for device {} in {} collides with {previous}",
+                            name.to_string_lossy(),
+                            device.id,
+                            machine.id
+                        );
+                    }
+                }
             }
         }
         Ok(())
@@ -274,4 +323,69 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf> {
     let existing =
         fs::canonicalize(existing).with_context(|| format!("resolve {}", existing.display()))?;
     Ok(existing.join(missing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_inline(yaml: &str) -> Topology {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("topology.yaml");
+        fs::write(&path, yaml).expect("write topology");
+        cosim_topology::load(&path, dir.path()).expect("load topology")
+    }
+
+    #[test]
+    fn check_identifiers_rejects_cross_device_and_reserved_socket_collisions() {
+        let mut colliding = load_inline(
+            r#"version: 1
+kinds:
+  v:
+    role: vhost
+    model: qemu
+    max_devices: 8
+    argv: ["--run"]
+  d:
+    role: device
+    model: mock
+    max_devices: 4
+    argv: ["--run"]
+machines:
+  - id: m0
+    vhost: {kind: v, runtime: {binary: qemu}, memory: 64M, cpus: 1, accel: tcg, machine: q35}
+    devices:
+      - {id: gpu, kind: d, devices: 2, ready_log: ready, runtime: {binary: mock}}
+      - {id: gpu0, kind: d, ready_log: ready, runtime: {binary: mock}}
+"#,
+        );
+        colliding.machines[0].devices[0].adapter.socket =
+            Some("{{ socket | replace('gpu.sock', 'gpu' ~ index ~ '.sock') }}".to_owned());
+        let err = SessionLayout::check_identifiers(&colliding).unwrap_err();
+        assert!(err.to_string().contains("collides"), "{err}");
+
+        let mut reserved = load_inline(
+            r#"version: 1
+kinds:
+  v:
+    role: vhost
+    model: qemu
+    max_devices: 4
+    argv: ["--run"]
+  d:
+    role: device
+    model: mock
+    argv: ["--run"]
+machines:
+  - id: m0
+    vhost: {kind: v, runtime: {binary: qemu}, memory: 64M, cpus: 1, accel: tcg, machine: q35}
+    devices:
+      - {id: dev, kind: d, ready_log: ready, runtime: {binary: mock}}
+"#,
+        );
+        reserved.machines[0].devices[0].adapter.socket =
+            Some("{{ socket | replace('dev.sock', 'qmp.sock') }}".to_owned());
+        let err = SessionLayout::check_identifiers(&reserved).unwrap_err();
+        assert!(err.to_string().contains("collides"), "{err}");
+    }
 }

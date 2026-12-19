@@ -43,16 +43,15 @@ Build everything
 
    just build-all
 
-In a terminal, this command discovers backend choices from simulator recipes,
-then asks for the machine configuration. The machine determines concrete
-devices, guest images and executable targets. Several devices using one
-simulator share a build; vHosts and QEMU device models also share QEMU.
+The default ``mi455x-pair.yaml`` build includes QEMU, rocjitsu and an Ubuntu
+image with HIP and RCCL. The two-guest ``mi455x-2x2.yaml`` example reuses
+these artifacts. Run ``just build-all --dry-run`` to preview the default plan.
 
 For explicit, noninteractive selection, or to inspect the plan first:
 
 .. code-block:: bash
 
-   just build-all --machine resources/machines/ubuntu-mi455x.yaml --dry-run
+   just build-all --machine resources/clusters/mi455x-2x2.yaml --dry-run
    just build-all --machine resources/machines/ubuntu-mi455x.yaml
    just build-all --machine resources/machines/single-gpu.yaml
 
@@ -95,8 +94,8 @@ Verify the build
 
 .. code-block:: bash
 
-   just export json resources/machines/ubuntu-mi455x.yaml
-   just check-topology resources/machines/ubuntu-mi455x.yaml --assets
+   just export json
+   just check-topology --assets
    just test-python
 
 ``export json`` resolves metadata without reading built assets.

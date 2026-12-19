@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+entry = "run.sh"
+requires = ["rdma"]
+min_machines = 2
+network = true
+
+[files]
+"run.py" = "tests/recipes/rdma/run.py"
+
+[[workloads]]
+name = "rdma"
+source = "tests/recipes/rdma/run.py"
+pass_pattern = '(?m)^\[PASS\] rdma: '

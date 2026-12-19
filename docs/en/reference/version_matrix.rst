@@ -22,7 +22,7 @@ Component versions
      - ``git submodule status`` and ``git ls-tree HEAD third_party/``
    * - Simulator builds
      - ``resources/simulators/<name>/recipe.toml`` and its build entry
-     - ``just run-simulator-recipe <name>``
+     - ``python3 -m resources.simulators.cli inspect <name>``
    * - Development environment
      - ``scripts/host/Dockerfile.dev`` and ``dev-image``
      - Environment artifact ``manifest.json`` and exact Docker image ID

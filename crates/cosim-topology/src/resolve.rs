@@ -19,7 +19,7 @@ use crate::model::{
 use crate::raw;
 use crate::size::ByteSize;
 
-const MAX_MACHINES: usize = 4096;
+pub(crate) const MAX_MACHINES: usize = 4096;
 const MAX_DEVICES: usize = 256;
 
 /// A decoded machine and the reference name of each device entry.
@@ -49,10 +49,6 @@ impl Kinds {
                 let command = CommandTemplate::from_parts(kind.argv, kind.command)
                     .and_then(|command| command.context("one of command or argv is required"))
                     .with_context(|| format!("kind {name}"))?;
-                ensure!(
-                    kind.max_devices.is_none() || kind.role == Role::Vhost,
-                    "kind {name}: max_devices applies to vhost kinds"
-                );
                 ensure!(
                     !kind.qmp || kind.role == Role::Device,
                     "kind {name}: qmp applies to device kinds"
@@ -199,6 +195,7 @@ struct DeviceEntry {
 
 /// A validated device that has not received its identifier.
 struct DevicePrototype {
+    devices: usize,
     kind: String,
     model: DeviceModel,
     adapter: TemplateDevice,
@@ -214,9 +211,10 @@ struct DevicePrototype {
 }
 
 impl DevicePrototype {
-    fn instance(&self, id: Identifier) -> Device {
+    fn instance(&self, id: Identifier, devices: Vec<Identifier>) -> Device {
         Device {
             id,
+            devices,
             kind: self.kind.clone(),
             recipe: self.recipe.clone(),
             model: self.model.clone(),
@@ -260,7 +258,11 @@ fn machine(spec: MachineSpec, kinds: &Kinds) -> Result<Vec<Machine>> {
             let count = device.count.unwrap_or(1);
             ensure!(count > 0, "device count must be positive");
             device_total = device_total
-                .checked_add(count)
+                .checked_add(
+                    count
+                        .checked_mul(device.devices.unwrap_or(1))
+                        .context("device count overflow")?,
+                )
                 .context("device count overflow")?;
             ensure!(
                 device_total <= capacity,
@@ -317,10 +319,24 @@ fn instances(entries: Vec<DeviceEntry>) -> Result<Vec<Device>> {
                 format!("{}-{ordinal}", entry.base)
             };
             *ordinal += 1;
-            devices.push(entry.prototype.instance(Identifier::new(name)?));
+            let id = Identifier::new(name)?;
+            let endpoints = (0..entry.prototype.devices)
+                .map(|index| {
+                    if entry.prototype.devices == 1 {
+                        Ok(id.clone())
+                    } else {
+                        Identifier::new(format!("{id}-{index}"))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            devices.push(entry.prototype.instance(id, endpoints));
         }
     }
     unique(devices.iter().map(|device| &device.id), "device")?;
+    unique(
+        devices.iter().flat_map(|instance| &instance.devices),
+        "device endpoint",
+    )?;
     Ok(devices)
 }
 
@@ -387,6 +403,11 @@ fn vhost(raw: raw::Vhost, kinds: &Kinds) -> Result<(Vhost, usize)> {
 fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
     let kind_name = raw.kind.context("device kind is required")?;
     let kind = kinds.get(&kind_name, Role::Device)?;
+    let devices = raw.devices.unwrap_or(1);
+    ensure!(
+        devices > 0 && devices <= kind.max_devices.unwrap_or(1),
+        "kind {kind_name} cannot expose {devices} devices per instance"
+    );
     let model = kind.model.clone();
     let ready_log = raw
         .ready_log
@@ -409,7 +430,7 @@ fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
     let command = CommandTemplate::from_parts(raw.runtime.argv, raw.runtime.command)
         .context("runtime")?
         .unwrap_or_else(|| kind.command.clone());
-    let adapter = template_device(
+    let mut adapter = template_device(
         command,
         ready_log,
         qmp,
@@ -418,6 +439,7 @@ fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
         raw.entry,
         raw.args,
     )?;
+    adapter.socket = raw.socket;
     ensure!(
         raw.checks.commands.iter().all(|command| {
             command.first().is_some_and(|program| !program.is_empty())
@@ -425,8 +447,18 @@ fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
         }),
         "model checks require nonempty command programs without NUL"
     );
+    for name in raw.guest.files.keys() {
+        let path = std::path::Path::new(name);
+        let mut components = path.components();
+        ensure!(
+            matches!(components.next(), Some(std::path::Component::Normal(_)))
+                && components.next().is_none(),
+            "guest.files key must be a single filename: {name:?}"
+        );
+    }
     let binary = raw.runtime.binary.context("runtime.binary is required")?;
     Ok(DevicePrototype {
+        devices,
         kind: kind_name,
         model,
         adapter,
@@ -462,6 +494,7 @@ fn template_device(
         config,
         model_file,
         entry,
+        socket: None,
         args,
     })
 }
@@ -517,8 +550,8 @@ fn image_recipe(value: String, root_bus: DiskBus, cmdline: Option<String>) -> Re
             && recipe
                 .components()
                 .all(|component| matches!(component, Component::Normal(_)))
-            && recipe.components().count() == 5,
-        "vhost.image must be a five-level relative recipe path"
+            && matches!(recipe.components().count(), 3 | 5),
+        "vhost.image must select distribution/release/architecture or a five-level recipe"
     );
     Ok(ImageRecipe {
         recipe: value,

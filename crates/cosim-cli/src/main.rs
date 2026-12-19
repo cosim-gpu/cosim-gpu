@@ -127,7 +127,7 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
             overlays,
             assets,
         } => {
-            let (topology, _, _) = resolve_topology(&topology, &overlays, &cli.resources, false)?;
+            let (topology, _, _) = resolve_topology(&topology, &overlays, &cli.resources, assets)?;
             SessionLayout::check_identifiers(&topology)?;
             let page_size = cosim_runtime::page_size()?;
             for machine in &topology.machines {

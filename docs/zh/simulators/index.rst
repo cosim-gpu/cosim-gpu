@@ -2,10 +2,11 @@
 
 .. _sim-index:
 
-QEMU 与 gem5 介绍
-==================
+模拟器
+======
 
-本章介绍协同仿真中的两个模拟器：QEMU 负责客户机运行环境与功能仿真，gem5 负责 MI300X 的性能仿真。
+QEMU 运行客户机。默认的 rocjitsu 后端在每台机器内用一个进程模拟一组 MI455X。
+单机和多机 RCCL 共用这套设备配置，具体用法见 :ref:`ref-simulator-device-recipes`。
 
 功能仿真与性能仿真
 -------------------
@@ -24,6 +25,9 @@ QEMU 作为 vhost 运行客户机 Linux、amdgpu 驱动和 ROCm 程序，提供 
    * - QEMU（device model）
      - PCI 设备功能模型
      - 配置空间、BAR、中断等功能行为
+   * - rocjitsu
+     - MI455X 功能模型
+     - HIP、RCCL 与机内跨卡访存
    * - gem5
      - MI300X 性能模型
      - PM4/SDMA、IH、GPU VM、Shader/CU 与 Ruby 内存层次

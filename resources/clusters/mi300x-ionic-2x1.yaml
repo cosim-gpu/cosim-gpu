@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - machines/mi300x-ionic.yaml
+machines:
+  # Unpacking the multi-architecture RCCL kernels peaks near 9 GiB per rank.
+  - id: m0
+    use: mi300x-ionic
+    vhost: &guest {memory: 12G}
+    devices:
+      - {use: compute-card}
+      - id: nic
+        use: ionic
+        args:
+          backend: 'tcp:manager:listen:5000'
+  - id: m1
+    use: mi300x-ionic
+    vhost: *guest
+    devices:
+      - {use: compute-card}
+      - id: nic
+        use: ionic
+        args:
+          backend: 'tcp:worker:127.0.0.1:5000'

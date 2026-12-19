@@ -27,7 +27,7 @@ Topology
      node1:
        vhost:
          use: vhost-x86
-         image: ubuntu/24.04/x86_64/rocm/7.0
+         image: ubuntu/24.04/x86_64
          root_bus: virtio
          cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices:
@@ -36,8 +36,8 @@ Topology
      - {id: m0, use: node1}
 
 - Machine count: one (``m0``); both host and device come from imported templates.
-- ``node1`` combines ``vhost-x86`` with the ``ubuntu/24.04/x86_64/rocm/7.0``
-  image and the default ``mi300x`` device.
+- ``node1`` selects Ubuntu 24.04 x86_64. The driver requirements of ``mi300x``
+  select the ROCm 7.0 image.
 
 Hardware resources
 ------------------
@@ -124,7 +124,6 @@ Limitations
 - The guest disk image is about 55 GB, so the first preparation needs enough disk space.
 - PSP and SMU are not modeled: never set bit 3 of ``ip_block_mask``.
 - BIOS/IP discovery paths are not modeled: the guest must write ``mi300.rom`` to ``0xC0000`` before ``modprobe``.
-- The YAML adapter starts one GPU per process (``--num-gpus=1``); more GPUs means more device entries, see :doc:`gpu_8`.
 - Booting a guest needs KVM; running a session needs Linux glibc and ``setpriv``.
 
 Related pages

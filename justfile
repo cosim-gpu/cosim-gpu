@@ -14,6 +14,9 @@ container_platform := if host_arch == "aarch64" { "linux/arm64" } else { "linux/
 dev_image := env("COSIM_DEV_IMAGE", "cosim-dev:local")
 gpu_fs_image := env("GPU_APP_BUILD_IMAGE", "ghcr.io/gem5/gpu-fs:latest")
 build_jobs := env("JOBS", num_cpus())
+default_machine := "resources/machines/mi455x-pair.yaml"
+# Keep flags such as --dry-run usable without an explicit topology path.
+with_machine := 'case "${1:-}" in ""|-*) set -- "' + default_machine + '" "$@";; esac'
 
 # Recipes that use {{ dev }} run on the Host or in a temporary development
 # container, as selected by COSIM_ENV.
@@ -32,9 +35,10 @@ default:
 # Build
 # ---------------------------------------------------------------------------
 
-# Build all dependencies (simulators, launcher, guest image) for selected machines
+# Build the default rocjitsu pair or all dependencies of the selected machines
 [group('build')]
 build-all *args:
+    case "$*" in ""|--dry-run) set -- --machine "{{default_machine}}" "$@";; esac; \
     python3 -m resources.execution build "$@"
 
 # Build a simulator backend (qemu, gem5, rocjitsu)
@@ -63,8 +67,8 @@ build-workloads:
 
 # Launch a YAML machine topology
 [group('run')]
-run-topology topology="resources/machines/single-gpu.yaml" *args:
-    {{ dev }} cargo run --locked --release -q -p cosim-cli -- run "$@"
+run-topology *args:
+    {{ with_machine }}; {{ dev }} cargo run --locked --release -q -p cosim-cli -- run "$@"
 
 # ---------------------------------------------------------------------------
 # Export
@@ -72,21 +76,24 @@ run-topology topology="resources/machines/single-gpu.yaml" *args:
 
 # Export a topology or schema: format is json, mermaid, or schema
 [group('export')]
-export format topology="resources/machines/single-gpu.yaml" *args:
+export format *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    case "$1" in
+    format="$1"
+    shift
+    {{ with_machine }}
+    case "$format" in
         json)
-            exec {{ dev }} cargo run --locked -q -p cosim-cli -- inspect "${@:2}"
+            exec {{ dev }} cargo run --locked -q -p cosim-cli -- inspect "$@"
             ;;
         mermaid)
-            exec {{ dev }} cargo run --locked -q -p cosim-cli -- graph "${@:2}"
+            exec {{ dev }} cargo run --locked -q -p cosim-cli -- graph "$@"
             ;;
         schema)
             exec {{ dev }} cargo run --locked -q -p cosim-cli -- schema
             ;;
         *)
-            echo "export: format must be json, mermaid, or schema (got: $1)" >&2
+            echo "export: format must be json, mermaid, or schema (got: $format)" >&2
             exit 2
             ;;
     esac
@@ -105,17 +112,50 @@ test-rust *args:
 test-python:
     python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
 
+# Select and run applicable suites for a topology, or list them with --dry-run
+[group('test')]
+test-machine *args:
+    {{ with_machine }}; python3 -m resources.execution test "$@"
+
 # Run an end-to-end guest regression scenario under tests/regressions
 [group('test')]
 test-regression output assets regression *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    command=({{ dev }} python3 -m scripts.ci.run_regression "$1" "$2" "${@:4}" --regression "$3")
     for argument in "${@:4}"; do
-        case "$argument" in -h|--help) exec "${command[@]}" ;; esac
+        case "$argument" in
+            -h|--help)
+                exec {{ dev }} python3 -m scripts.ci.run_regression "$1" "$2" "${@:4}" --regression "$3"
+                ;;
+        esac
     done
-    python3 -m resources.execution sources --regression "$3"
-    exec "${command[@]}"
+    python3 -m resources.execution sources --runtime --regression "$3"
+    output_parent="$(dirname "$1")"
+    mkdir -p "$output_parent"
+    output_dir="$(cd "$output_parent" && pwd)/$(basename "$1")"
+    mounts=()
+    output_mount=""
+    case "$output_dir" in
+        "$PWD"/*) ;;
+        *)
+            output_mount="$(dirname "$output_dir")"
+            mounts+=(--mount "$output_mount")
+            ;;
+    esac
+    assets_dir="$2"
+    if [ -d "$assets_dir" ]; then
+        assets_dir="$(cd "$assets_dir" && pwd)"
+        case "$assets_dir" in
+            "$PWD"|"$PWD"/*) ;;
+            *)
+                if [ "$assets_dir" != "$output_mount" ]; then
+                    mounts+=(--mount "$assets_dir")
+                fi
+                ;;
+        esac
+    fi
+    exec {{ dev }} ${mounts[@]+"${mounts[@]}"} \
+        python3 -m scripts.ci.run_regression "$output_dir" "$assets_dir" "${@:4}" --regression "$3"
 
 # ---------------------------------------------------------------------------
 # Check
@@ -134,8 +174,8 @@ check-rust:
 
 # Validate a topology YAML (pass --assets to verify local files too)
 [group('check')]
-check-topology topology="resources/machines/single-gpu.yaml" *args:
-    {{ dev }} cargo run --locked -q -p cosim-cli -- validate "$@"
+check-topology *args:
+    {{ with_machine }}; {{ dev }} cargo run --locked -q -p cosim-cli -- validate "$@"
 
 # Validate a guest OS image recipe with real Packer and Ansible plugins
 [group('check')]
@@ -260,8 +300,8 @@ image operation *args:
 
 # Launch a YAML topology with the development build
 [private]
-run-topology-dev topology="resources/machines/single-gpu.yaml" *args:
-    {{ dev }} cargo run --locked -q -p cosim-cli -- run "$@"
+run-topology-dev *args:
+    {{ with_machine }}; {{ dev }} cargo run --locked -q -p cosim-cli -- run "$@"
 
 # Inspect or operate a topology through any cosim subcommand
 [private]

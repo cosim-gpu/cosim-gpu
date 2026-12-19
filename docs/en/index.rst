@@ -5,9 +5,10 @@
 cosim-gpu documentation
 =======================
 
-cosim-gpu runs a real Linux guest in QEMU and a performance model of the AMD
-MI300X GPU in gem5; the two cooperate through vfio-user and shared memory.
-Chinese is the primary language and this English tree is kept in sync.
+cosim-gpu runs Linux guests in QEMU and uses rocjitsu to model MI455X GPUs by
+default. Start with :ref:`two GPUs <gs-first-session>` or run RCCL across
+:ref:`two guests with four GPUs <topo-multi-machine>`. Choose gem5 for
+MI300X timing experiments.
 
 .. grid:: 1 1 2 2
    :gutter: 2
@@ -30,11 +31,11 @@ Chinese is the primary language and this English tree is kept in sync.
 
       CLI, YAML pipeline, session lifecycle and extension points of the Rust launcher.
 
-   .. grid-item-card:: QEMU and gem5
+   .. grid-item-card:: Simulators
       :link: simulators/index
       :link-type: doc
 
-      QEMU as vhost and functional device model; gem5 as the performance simulator.
+      QEMU guests, rocjitsu multi-GPU simulation and gem5 timing models.
 
    .. grid-item-card:: Topology and hardware support
       :link: topology/index

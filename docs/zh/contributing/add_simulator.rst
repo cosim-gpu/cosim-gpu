@@ -135,6 +135,9 @@
         checks:
           sources: []
           commands: []
+      templates:
+        <device-template>:
+          recipe: <category>/<device>/<simulator>
 
    - ``runtime.command`` 使用 MiniJinja 渲染字符串数组，可用变量见
      :ref:`ref-device-adapters`。

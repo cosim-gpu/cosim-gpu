@@ -20,7 +20,7 @@
      - 模型细节
    * - ``mi300x``
      - ``gem5-mi300x``
-     - gem5 MI300X 性能模型；每个进程一个 GPU
+     - gem5 MI300X 性能模型
      - :ref:`sim-gem5-pci`\ 、:ref:`sim-gem5-model`
    * - ``qemu-edu``
      - ``qemu-device``
@@ -45,7 +45,7 @@
      - 说明
    * - ``kind``
      - 未选择 recipe 时必需
-     - 内置 ``qemu-device`` 或声明的 device kind；MI300X kind 由配方声明
+     - 声明的 device kind（如 ``resources/devices/pci/qemu-edu.yaml`` 中的 ``qemu-device``）；设备配方自行声明其 kind
    * - ``id``
      - 否
      - 默认由 ``use`` 名称或 kind 加序号组成；显式 id 在 count 为 1 时保留
@@ -54,16 +54,16 @@
      - 选择模板；count 把一个条目展开为多个设备进程
    * - ``config``
      - gem5-mi300x 必需
-     - gem5 配置文件；``qemu-device`` 拒绝该字段
+     - 设备配方或模拟器配置文件
    * - ``runtime.binary``
      - 配方可提供
      - MI300X 配方按 ``host_arch`` 推导构建路径；裸名从 ``PATH`` 查找
    * - ``runtime.argv``\ 、``runtime.command``
      - 否
-     - 覆盖适配器命令；这类命令需要 ``ready_log``
+     - 覆盖适配器命令；要求声明 ``ready_log`` 或 ``qmp: true``
    * - ``memory_regions``
      - gem5-mi300x 必需
-     - 恰好一个名为 ``vram`` 的区域，大小为 2 的幂；``qemu-device`` 拒绝私有区域
+     - 设备私有共享内存区域（例如 MI300X 需要恰好一个大小为 2 的幂的 ``vram`` 区域）
    * - ``pci``
      - 否
      - vendor_id、device_id、msix_vectors 与 rom；MI300X 给定时必须与硬件一致
@@ -72,7 +72,7 @@
      - 适配器参数，见 :ref:`ref-device-adapters`
    * - ``guest_hints``
      - 否
-     - modprobe 参数与 cmdline 提示；cmdline 要求 vHost 声明镜像或内核
+     - 内核 ``cmdline`` 提示；要求 vHost 声明镜像或内核
    * - ``pci.rom``
      - 否
      - host 侧 option ROM，作为 vfio-user 客户端的 romfile 暴露

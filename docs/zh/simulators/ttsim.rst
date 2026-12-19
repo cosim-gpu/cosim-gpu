@@ -29,6 +29,7 @@ KVM 镜像构建与回归需要访问 ``/dev/kvm``；无权限时可用 sudo 执
 .. code-block:: bash
 
    just build-all --machine resources/machines/ubuntu-wormhole.yaml --dry-run
+   just test-machine resources/machines/ubuntu-wormhole.yaml --dry-run
    just build-simulator qemu 3
    just build-simulator ttsim 3
    just build-cosim
@@ -37,7 +38,9 @@ KVM 镜像构建与回归需要访问 ``/dev/kvm``；无权限时可用 sudo 执
    just test-regression build/wormhole-001 \
        build/images/ubuntu/24.04/x86_64/tt-kmd/2.13.1-pre ubuntu-wormhole
 
-驱动栈镜像只安装固定内核、tt-kmd 与匹配 UAPI 头文件；设备配方负责加载驱动。
+``ubuntu-wormhole.yaml`` 仅声明 ``ubuntu/24.04/x86_64``，由设备的
+``tt-kmd/wormhole`` 能力自动推导出 ``tt-kmd/2.13.1-pre`` 镜像与 ``ttsim``
+测试套件。驱动栈镜像只安装固定内核、tt-kmd 与匹配 UAPI 头文件；设备配方负责加载驱动。
 测试套件在来宾编译 ``brisc_add.c``，无需为测试修改重建镜像。
 用例通过 ``/dev/tenstorrent/0`` 配置 TLB、向 tile (1,1) 写入 RV32 程序，
 释放 BRISC 并检查普通加法、零和 32 位回绕的结果为 42、0、1。

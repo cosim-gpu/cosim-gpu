@@ -2,6 +2,9 @@
 
 schema = 2
 
+[software]
+provides = ["amdgpu/gfx942", "hip"]
+
 [base]
 url = "https://releases.openruyi.cn/creek/2026.09/rva23/openRuyi-2026.09-Server-cloud.qcow2"
 sha256 = "2045e94d448ec12dbd3d7613c68005e8fdbe0748faf837f6e212af475dc8bc47"

@@ -112,6 +112,28 @@ vHost 已使用的模拟器不会再次下载；任务执行共享会话检查�
 - ``files``：共享目录目标路径到工作区输入路径的映射；
 - ``workloads``：包含 ``name``、``source``、``pass_pattern`` 的记录；
 - 可选的默认 ``environment`` 与 ``unset``。
+- 可选的 ``network`` （布尔值）在多机场景下为各客户机接入共享的私有二层控制网络。
+
+``just test-machine <拓扑> --dry-run`` 列出镜像和测试套件。省略 ``--dry-run``
+即可在已构建的镜像上执行。多卡初始化较慢时，可用 ``--test-timeout <秒数>``
+调整每项客户机测试的时间上限。``requires`` 指定各机必需的软件，
+``min_machines`` 限定最少机器数，``min_gpus`` 限定每台机器最少的 GPU 数量，
+``min_total_gpus`` 限定集群总的 GPU 数量；可选的 ``superseded_by`` 声明在指定套件已匹配时
+自动跳过当前套件（例如 ``hip`` 声明 ``superseded_by = ["rccl"]``，仅当镜像不提供 RCCL
+时仍在多卡拓扑上保留 ``hip``）。需要手动覆盖时可传入
+``just test-machine <拓扑> --suite <套件>``。
+
+每台机器至少有一张 GPU、集群总 GPU 不少于两张且镜像提供 RCCL 时，自动选择 ``rccl``。
+该套件复用单个通信器依次验证 ``all_reduce``、``broadcast``、``reduce``、
+``all_gather``、``reduce_scatter`` 与 ``send_recv``；若设备发布了
+RDMA 端点则自动走 ``NET/IB``，否则跨机走 ``NET/Socket``、单机走 ``P2P/IPC``。单机多网卡仍跳过跨机 RDMA 测试。
+
+后端在 vfio-user 就绪前将端点写入 ``node_dir/guest.json`` （``{"endpoints": [...]}``）。
+运行器按 ``type`` 和 ``domain`` 跨机配对，并通过共享控制网络分配通信地址与端口。
+每台机器必须在同域内找到另一台机器上的对端。运行器将各自的任务写入客户机共享目录的
+``context.json``。每项任务给出 ``type``、``server`` 与 ``client`` 端点、``port``、
+监听标志 ``listen`` 或连接地址 ``host``。RDMA 与跨机 RCCL 套件用端点的 ``gid`` 与
+``mac`` 执行收发。
 
 HIP 套件拥有 HIP 编译、GPU 检查和工作负载集合；目标 ISA 与编译参数由设备 ``device.toml``
 的 ``[compute]`` 提供。其他厂商的套件提供自己的入口、输入和结果要求，无需 ROCm 字段或
@@ -120,7 +142,7 @@ runner 改动。vHost、具体设备与模拟器由所引用的机器配置选�
 .. code-block:: bash
 
    just test-regression artifacts/my-regression \
-       build/images/ubuntu/24.04/x86_64/rocm/10.3 \
+       build/images/ubuntu/24.04/x86_64/rocm/10.3+hip \
        ubuntu-mi455x
 
 输出包含 provenance、每个工作负载的 manifest/日志/verdict、结果矩阵与总体 verdict。

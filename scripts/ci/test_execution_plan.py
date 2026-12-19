@@ -6,6 +6,7 @@ import tempfile
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from resources.execution import (
     dependencies,
@@ -256,11 +257,25 @@ pass_pattern="verified"
             with self.assertRaisesRegex(ValueError, "unknown"):
                 select_backends(root, ["gem5"], None)
 
-    def test_inspect_cache_tracks_overlay_content(self):
+    def test_inspect_cache_tracks_overlay_content_and_host_arch(self):
         workspace = Path(__file__).resolve().parents[2]
+        env = {**os.environ, "COSIM_ENV": "host"}
+        subprocess.run(
+            [
+                "scripts/host/dev.sh",
+                "cargo",
+                "build",
+                "--locked",
+                "-p",
+                "cosim-cli",
+                "--bin",
+                "cosim",
+            ],
+            cwd=workspace,
+            env=env,
+            check=True,
+        )
         launcher = workspace / "build/cargo/host/debug/cosim"
-        if not launcher.is_file():
-            self.skipTest("cosim debug binary not built")
         machine = workspace / "resources/machines/single-gpu.yaml"
         with tempfile.TemporaryDirectory() as directory:
             overlay = Path(directory) / "overlay.yaml"
@@ -281,6 +296,125 @@ pass_pattern="verified"
             )
             self.assertEqual(second["machines"][0]["vhost"]["memory"], 3 << 30)
             self.assertEqual(second["machines"][0]["vhost"]["cpus"], 1)
+
+            with patch.dict(os.environ, {"COSIM_HOST_ARCH": "x86_64"}):
+                x86 = inspect(
+                    machine, workspace, launcher=launcher, overlays=[overlay]
+                )
+            with patch.dict(os.environ, {"COSIM_HOST_ARCH": "aarch64"}):
+                arm = inspect(
+                    machine, workspace, launcher=launcher, overlays=[overlay]
+                )
+            self.assertIn(
+                "/x86_64/",
+                x86["machines"][0]["devices"][0]["program"]["binary"],
+            )
+            self.assertIn(
+                "/aarch64/",
+                arm["machines"][0]["devices"][0]["program"]["binary"],
+            )
+
+    def test_runtime_only_sources_skip_build_only_simulator_submodules(self):
+        workspace = Path(__file__).resolve().parents[2]
+        self.assertEqual(
+            sources(
+                workspace, simulators=["qemu", "rocjitsu"], runtime_only=True
+            ),
+            [],
+        )
+        self.assertEqual(
+            sources(workspace, simulators=["qemu", "gem5"], runtime_only=True),
+            ["third_party/gem5"],
+        )
+
+    def test_output_shared_libraries_respects_rpath_runpath_and_symlinks(self):
+        from resources.simulators.recipe import output_shared_libraries
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            bin_dir = output / "bin"
+            lib_dir = output / "lib"
+            alt_dir = output / "alt"
+            for subdir in (bin_dir, lib_dir, alt_dir):
+                subdir.mkdir(parents=True)
+            app = bin_dir / "sim"
+            lib_a = lib_dir / "liba.so"
+            lib_b = lib_dir / "libb.so"
+            lib_path = alt_dir / "libdirect.so.1.0"
+            lib_link = alt_dir / "libdirect.so.1"
+            for path in (app, lib_a, lib_b, lib_path):
+                path.write_bytes(b"\x7fELF")
+            lib_link.symlink_to(lib_path.name)
+
+            # DT_RPATH on app is inherited by liba.so (no RPATH/RUNPATH),
+            # discovering libb.so; path-qualified DT_NEEDED with $ORIGIN
+            # preserves the symlink key instead of renaming to the target.
+            mapping = {
+                app.resolve(): (
+                    ["liba.so", "$ORIGIN/../alt/libdirect.so.1"],
+                    ["$ORIGIN/../lib"],
+                    [],
+                ),
+                lib_a.resolve(): (["libb.so"], [], []),
+                lib_b.resolve(): ([], [], []),
+                lib_path.resolve(): ([], [], []),
+            }
+            with patch(
+                "resources.simulators.recipe._elf_dynamic",
+                side_effect=lambda path: mapping[path],
+            ):
+                found = output_shared_libraries(output, [app])
+            self.assertEqual(
+                sorted(found),
+                ["alt/libdirect.so.1", "lib/liba.so", "lib/libb.so"],
+            )
+
+            # With DT_RUNPATH present, DT_RPATH on the same binary is ignored.
+            mapping_precedence = {
+                app.resolve(): (
+                    ["liba.so"],
+                    ["$ORIGIN/../lib"],
+                    ["$ORIGIN/../alt"],
+                ),
+                lib_a.resolve(): ([], [], []),
+            }
+            with patch(
+                "resources.simulators.recipe._elf_dynamic",
+                side_effect=lambda path: mapping_precedence[path],
+            ):
+                self.assertEqual(output_shared_libraries(output, [app]), {})
+
+            # Library DT_RUNPATH overrides inherited DT_RPATH from app.
+            alt_b = alt_dir / "libb.so"
+            alt_b.write_bytes(b"\x7fELF")
+            mapping_runpath = {
+                app.resolve(): (["liba.so"], ["$ORIGIN/../lib"], []),
+                lib_a.resolve(): (["libb.so"], [], ["$ORIGIN/../alt"]),
+                lib_b.resolve(): ([], [], []),
+                alt_b.resolve(): ([], [], []),
+            }
+            with patch(
+                "resources.simulators.recipe._elf_dynamic",
+                side_effect=lambda path: mapping_runpath[path],
+            ):
+                found = output_shared_libraries(output, [app])
+            self.assertEqual(sorted(found), ["alt/libb.so", "lib/liba.so"])
+
+            # Cross-directory symlink depending on target $ORIGIN must fail.
+            link = bin_dir / "liblink.so"
+            link.symlink_to(lib_dir / "liba.so")
+            mapping_symlink = {
+                lib_a.resolve(): (["libb.so"], [], ["$ORIGIN"]),
+                lib_b.resolve(): ([], [], []),
+            }
+            with patch(
+                "resources.simulators.recipe._elf_dynamic",
+                side_effect=lambda path: mapping_symlink[path],
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "cross-directory symlink"
+                ):
+                    output_shared_libraries(output, [link])
 
 
 if __name__ == "__main__":

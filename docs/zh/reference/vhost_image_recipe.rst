@@ -29,6 +29,32 @@ x86_64 镜像。不要在 ``recipe.toml`` 中重复这五项信息。
 解析器接受的架构名称为 ``x86_64``、``aarch64`` 和 ``riscv64``；实际构建还需要
 对应的基础镜像、QEMU 和安装步骤。
 
+机器可只声明 ``vhost.image: ubuntu/24.04/x86_64``。解析器展开模板与 overlay 后，
+按机器汇总实际挂载设备的 ``[guest].software``。例如，八张 MI300X 只需一份
+``amdgpu/gfx942`` 驱动。再挂载 Ionic 网卡，镜像就还需提供 ``ionic``。
+
+解析器在工作区的 ``resources/images/recipes`` 中查找兼容配方。
+基础镜像在 ``[software].provides`` 中声明已有能力。每个可选组件在
+``[components.<name>]`` 中声明 ``requires`` 和 ``files``。当所有前提满足时，
+解析器选中该组件，并用它的名字继续匹配其他组件，直到没有新增组件。
+每台机器必须恰好匹配一个能满足全部设备需求的配方。也可指定完整五层路径来固定兼容配方。
+
+组件可用 ``min_gpus`` 要求本机的最少 GPU 数。解析器统计各实例暴露的 GPU 总数。
+在 Ubuntu 24.04 的 ROCm 10.3 配方中，``amdgpu/gfx1250`` 选中 ``hip``。
+其包清单包含 HIP 运行时、开发头文件和编译器。两张及以上 GPU 再选中依赖
+``hip`` 的 ``rccl``，加入 RCCL 库、开发头文件、gfx1250 内核和 AMD SMI。
+构建和测试使用同一组已选组件。
+
+例如，``resources/machines/mi300x-ionic.yaml`` 选择 ``ubuntu/26.04/x86_64``。
+MI300X 的 ``amdgpu/gfx942`` 启用 ``hip``，进而启用 ``rccl``，Ionic 的
+``ionic`` 启用 ``rdma``。构建器按依赖顺序执行同名 Ansible 任务。
+组件名排序后附加到产物标识，混合机的 ``base/1+hip+rccl+rdma`` 和纯网卡的
+``base/1+rdma`` 分别缓存。若所选系统没有兼容配方，解析会报错并保留原系统选择。
+
+``--resources`` 只改变拓扑资源的查找目录。构建、运行和回归使用同一镜像选择结果。
+``inspect.inputs`` 记录候选配方和扫描目录，供构建缓存与 CI 跟踪变更。
+安装步骤与包版本由镜像配方定义。
+
 配方中的文件
 ------------
 
@@ -51,8 +77,8 @@ x86_64 镜像。不要在 ``recipe.toml`` 中重复这五项信息。
 recipe.toml 字段
 ----------------
 
-``recipe.toml`` 的三个配置段分别是：``base`` 指定基础镜像；``provision`` 描述
-如何准备构建虚拟机并执行安装；``result`` 声明需要导出的文件。
+``recipe.toml`` 中，``base`` 指定基础镜像，``provision`` 描述构建虚拟机与安装，
+``result`` 声明导出文件，可选的 ``software.provides`` 字符串列表声明提供的软件能力。
 
 顶层的 ``schema`` 是必填整数，表示配方文件的格式版本，当前值为 ``2``。
 当前主要用它明确拒绝旧格式：解析器只接受 ``2``，不自动迁移旧配方。
@@ -373,7 +399,7 @@ provision.yml 写法与字段
      - 来源和用途
    * - ``cosim_recipe``
      - 目录推导出的 ``distribution``、``release``、``architecture``、``software``、
-       ``software_release``，例如用软件版本拼接软件仓库地址。
+       ``software_release``，以及按设备需求选中的任务列表 ``components``。
    * - ``cosim_recipe_variables``
      - ``[provision.variables]`` 的字符串映射。
    * - ``cosim_provision_files``

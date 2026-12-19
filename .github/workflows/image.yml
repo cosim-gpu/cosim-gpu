@@ -115,18 +115,20 @@ jobs:
           run-id: ${{ steps.retained.outputs.run-id }}
           path: ${{ steps.retained.outputs.download-dir }}
           merge-multiple: true
-      - name: Remove the incomplete retained download
-        if: steps.download-image.outcome == 'failure'
-        run: just ci-discard-image-download artifacts/image-selection.json
       - name: Verify and adopt the downloaded image
         if: steps.download-image.outcome == 'success'
+        id: adopt-image
+        continue-on-error: true
         env:
           IMAGE_KEY: ${{ steps.image-key.outputs.key }}
           DOWNLOAD_DIR: ${{ steps.retained.outputs.download-dir }}
           IMAGE_DIRECTORY: ${{ steps.recipe.outputs.directory }}
         run: just ci-adopt-image-artifact "$DOWNLOAD_DIR" "$IMAGE_DIRECTORY" "$IMAGE_KEY" "$RECIPE"
+      - name: Remove the incomplete retained download
+        if: steps.download-image.outcome == 'failure' || steps.adopt-image.outcome == 'failure'
+        run: just ci-discard-image-download artifacts/image-selection.json
       - name: Cache downloaded base cloud image
-        if: steps.download-image.outcome != 'success'
+        if: steps.adopt-image.outcome != 'success'
         uses: actions/cache@v4
         with:
           path: build/cache/packer/base

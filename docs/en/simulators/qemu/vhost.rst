@@ -36,8 +36,8 @@ Memory and PCIe Topology
 
 - Guest RAM is mapped from the pool through ``memory-backend-file``: ``mem-path`` points at the machine pool file, ``offset`` is the guest RAM region offset, and ``share=on`` lets gem5 share the same bytes.
 - ``memory_map`` describes the guest physical ranges. Q35 splits RAM below and above 4 GiB when memory is large; AArch64 virt starts at 1 GiB. PCI address holes consume no pool bytes.
-- Each device receives a dedicated ``pcie-root-port`` at slots ``0x10`` to ``0x17`` with eight functions per port; the vHost kind declares ``max_devices: 64``.
-- A device attaches as a ``vfio-user-pci`` client on its root port, with ``socket`` pointing at the device server Unix socket. When ``pci.rom`` is declared, it is passed as the client ``romfile``.
+- Each standalone device or shared switch occupies one ``pcie-root-port`` at slots ``0x10`` to ``0x17`` with eight functions per port; the vHost kind declares ``max_devices: 64``.
+- A device attaches as a ``vfio-user-pci`` client on a root port or a downstream switch port, with ``socket`` pointing at the device server Unix socket. When ``pci.rom`` is declared, it is passed as the client ``romfile``.
 - Disks use the remaining slots, which QEMU assigns itself.
 
 Boot, QMP and Serial

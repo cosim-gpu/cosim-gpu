@@ -10,7 +10,7 @@ This page is the single source of truth for device and host adapter launch contr
 Adapter inventory
 -----------------
 
-The repository ships a QEMU device adapter and a generic template adapter used by the MI300X backend recipe; the host side has a single ``qemu-vhost`` adapter.
+All device kinds run through the generic ``TemplateDevice`` adapter (declared via ``kinds`` with ``role: device`` or via device recipes); the host side has a single ``qemu-vhost`` adapter.
 
 .. list-table::
    :header-rows: 1
@@ -23,27 +23,27 @@ The repository ships a QEMU device adapter and a generic template adapter used b
      - Notes
    * - ``gem5-mi300x``
      - recipe
-     - gem5
+     - ``gem5``
      - ``gem5.opt`` with ``run.py`` and the device recipe
      - log marker, then the vfio-user socket
      - one GPU per process
    * - ``qemu-device``
-     - built-in
-     - QEMU
+     - declared in ``resources/devices/pci/qemu-edu.yaml`` (``qmp: true``)
+     - ``qemu``
      - ``qemu-system-<arch>``
      - optional log marker, then socket, then QMP
      - ``x-remote`` plus ``x-vfio-user-server`` exporting one PCI device
    * - Template device
      - declared under ``kinds`` with ``role: device``
-     - ``gem5`` or ``qemu``
+     - any simulator recipe identifier (for example ``gem5``, ``qemu``, ``rocjitsu``)
      - ``argv`` or ``command``
-     - log marker, then socket
+     - ``ready_log`` and/or ``qmp``, plus vfio-user socket
      - ``runtime.argv`` or ``runtime.command`` can override any device command
 
 gem5-mi300x
 -----------
 
-The ``gpu/mi300x/gem5`` recipe declares the ``gem5-mi300x`` kind and starts one GPU per process through a generic command template; the recipe fixes ``--num-gpus=1``, and multiple GPUs are multiple device processes.
+The ``gpu/mi300x/gem5`` recipe declares the ``gem5-mi300x`` kind and starts one GPU per process through the generic command template; the recipe fixes ``--num-gpus=1``, and multiple gem5 GPUs use ``count`` to launch separate device processes. Single-process multi-device grouping (``devices: N``) is reserved for backends that declare ``requirements.max_devices`` (such as ``gpu/mi455x/rocjitsu``).
 
 .. list-table::
    :header-rows: 1
@@ -121,18 +121,10 @@ qemu-device
      - no
      - ``[]``
      - arguments appended to the QEMU command line
-   * - ``config``
-     - no
-     - —
-     - rejected; device properties belong in ``args.device``
-   * - ``memory_regions``
-     - no
-     - —
-     - private memory regions are rejected; use a runtime command template instead
    * - ``ready_log``
      - no
      - none
-     - optional log marker; when set it becomes the first probe
+     - optional log marker; when set it runs before socket and QMP probes
 
 Rendered command:
 
@@ -150,7 +142,7 @@ Template devices and custom commands
 
 A device may select ``recipe: gpu/mi300x/gem5`` directly without importing templates; see :ref:`ref-simulator-device-recipes` for the recipe format.
 
-Declare a kind under ``kinds`` with ``role: device`` and provide ``argv`` or ``command`` to attach a custom model; the two are mutually exclusive and the device must declare ``ready_log``. ``runtime.argv`` or ``runtime.command`` overrides any device command and also requires ``ready_log``.
+Declare a kind under ``kinds`` with ``role: device`` and provide ``argv`` or ``command`` to attach a custom model; the two are mutually exclusive and the device must declare ``ready_log`` or ``qmp: true``. ``runtime.argv`` or ``runtime.command`` overrides any device command and follows the same readiness requirement.
 
 Template device context variables:
 
@@ -165,12 +157,16 @@ Template device context variables:
      - owning machine identifier
    * - ``socket``
      - vfio-user socket path served to the host
+   * - ``qmp``
+     - QMP control socket path (used when ``qmp: true``)
    * - ``pool``
      - memory pool file path of the machine
    * - ``ram``
      - guest RAM region (``offset``, ``size``, ``align``)
    * - ``regions``
      - private regions of this device, indexed by name
+   * - ``devices``
+     - Per-card ``id``, ``socket``, ``regions`` and ``pci`` within the instance.
    * - ``guest_ranges``
      - guest physical ranges used for ``--host-memory-ranges``
    * - ``args``
@@ -179,19 +175,21 @@ Template device context variables:
      - optional simulator execution entry path
    * - ``config``
      - device ``config`` path
+   * - ``model_file``
+     - optional device-owned model file path
    * - ``model``
-     - device model, ``gem5`` or ``qemu``
+     - simulator recipe identifier (for example ``gem5``, ``qemu``, ``rocjitsu``)
    * - ``run_dir``
      - session run directory
    * - ``node_dir``
      - working directory of the device node
 
-The rendered result must be a non-empty argument vector; undefined variables are errors. Probes are the log marker followed by the socket.
+The rendered result must be a non-empty argument vector; undefined variables are errors. Probes run in order: optional ``ready_log`` marker, vfio-user socket existence, and optional QMP negotiation (when ``qmp: true``).
 
 vHost adapter contract
 ----------------------
 
-A vHost kind must declare ``role: vhost`` and ``model: qemu`` and provide ``argv`` or ``command``; ``max_devices`` applies to vHost kinds only (64 for ``qemu-vhost``). The ``qemu-vhost`` command template allocates a PCIe root port per device first, attaches disks next, and appends ``vhost.args`` last.
+A vHost kind must declare ``role: vhost`` and ``model: qemu`` and provide ``argv`` or ``command``; its ``max_devices`` bounds machine-wide PCI endpoints (64 for ``qemu-vhost``). For device kinds, this field bounds endpoints per instance. The ``qemu-vhost`` command template allocates one PCIe root port per standalone endpoint or shared switch, attaches disks next, and appends ``vhost.args`` last.
 
 vHost template context variables:
 

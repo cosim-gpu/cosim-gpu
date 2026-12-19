@@ -17,7 +17,7 @@
 内核命令行
 -----------
 
-样例 vHost 模板 ``resources/vhosts/qemu.yaml``\ 使用以下命令行：
+样例机器拓扑（如 ``resources/machines/single-gpu.yaml``）使用以下内核命令行：
 
 .. code-block:: text
 
@@ -45,7 +45,7 @@ ROM 写入顺序
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
+   dd if="$COSIM_DEVICE_DIR/rom" of=/dev/mem bs=1k seek=768 count=128
 
 该命令把 128 KiB 的 MI300X VBIOS 写到物理地址 ``0xC0000``\ 至 ``0xDFFFF``\ ，gem5 的 ``AMDGPUDevice::readROM()``\ 从共享客户机内存读取该区域。之所以必须显式写入，是因为 amdgpu 的五种 BIOS 发现路径在协同仿真下全部失败：
 
