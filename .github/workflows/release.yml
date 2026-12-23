@@ -1,0 +1,509 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.1.0pre)
+        required: true
+        type: string
+      prerelease:
+        description: Mark GitHub Release as pre-release (auto detects pre/alpha/beta/rc)
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  JUST_VERSION: 1.51.0
+  RELEASE_IMAGE_RECIPE: ubuntu/26.04/x86_64/rocm/10.3+hip+rccl+rdma
+  COSIM_ENVIRONMENT_CACHE_EPOCH: ${{ vars.COSIM_ENVIRONMENT_CACHE_EPOCH || '1' }}
+  COSIM_SIMULATOR_CACHE_EPOCH: ${{ vars.COSIM_SIMULATOR_CACHE_EPOCH || '1' }}
+  COSIM_IMAGE_CACHE_EPOCH: ${{ vars.COSIM_IMAGE_CACHE_EPOCH || '1' }}
+
+jobs:
+  prepare:
+    name: Resolve release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      image-slug: ${{ steps.meta.outputs.image-slug }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve tag, commit SHA, and prerelease flag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PRE: ${{ inputs.prerelease || 'auto' }}
+        run: |
+          tag="${INPUT_TAG:-$REF_NAME}"
+          case "$tag" in
+            v*) ;;
+            *) echo "Release tag must start with 'v': $tag" >&2; exit 1 ;;
+          esac
+          if git rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null; then
+            sha="$(git rev-parse "refs/tags/${tag}^{commit}")"
+          else
+            sha="$(git rev-parse HEAD)"
+          fi
+          pre="$INPUT_PRE"
+          if [ "$pre" = auto ]; then
+            if printf '%s' "$tag" | grep -qiE '(pre|alpha|beta|rc)'; then
+              pre=true
+            else
+              pre=false
+            fi
+          fi
+          slug="$(printf '%s' "$RELEASE_IMAGE_RECIPE" | tr '/' '-')"
+          {
+            echo "tag=$tag"
+            echo "sha=$sha"
+            echo "prerelease=$pre"
+            echo "image-slug=$slug"
+          } >> "$GITHUB_OUTPUT"
+
+  environment:
+    name: Prepare shared build environment
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      COSIM_DEV_IMAGE: cosim-dev:ci
+    outputs:
+      artifact: ${{ steps.publish.outputs.artifact-id }}
+      image-id: ${{ steps.identity.outputs.image-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Identify environment inputs
+        id: key
+        run: |
+          env_key="$(just ci-environment key)"
+          test -n "$env_key"
+          echo "key=$env_key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: build/cache/environment
+          key: environment-v1-${{ steps.key.outputs.key }}
+      - name: Build the shared environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          just dev-image
+          just ci-environment package build/cache/environment
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: build/cache/environment
+          key: environment-v1-${{ steps.key.outputs.key }}
+      - name: Restore and record environment identity
+        id: identity
+        run: |
+          img_id="$(just ci-environment restore build/cache/environment)"
+          test -n "$img_id"
+          echo "image-id=$img_id" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: publish
+        with:
+          name: release-env
+          path: build/cache/environment/
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  simulators:
+    name: Build simulator (${{ matrix.simulator }})
+    needs: [prepare, environment]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - simulator: qemu
+            targets: '["qemu-system-x86_64"]'
+          - simulator: rocjitsu
+            targets: '["rocjitsu"]'
+          - simulator: rocm-ernic
+            targets: '["rocm-ernic"]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      COSIM_ENV: container
+      COSIM_DEV_IMAGE: cosim-dev:ci
+      COSIM_BUILD_IMAGE_ID: ${{ needs.environment.outputs.image-id }}
+      SIMULATOR: ${{ matrix.simulator }}
+      TARGETS: ${{ matrix.targets }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Install workflow parser
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: Identify simulator build key
+        id: key
+        run: |
+          sim_key="$(just ci-runtime key "$SIMULATOR" --targets-json "$TARGETS")"
+          test -n "$sim_key"
+          echo "key=$sim_key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: build/cache/runtime/
+          key: simulator-v3-${{ steps.key.outputs.key }}
+      - name: Initialize selected simulator sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          just dev-sources --simulator "$SIMULATOR"
+      - uses: actions/download-artifact@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          name: release-env
+          path: build/environment
+      - name: Restore build environment and compile simulator
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          just ci-environment restore build/environment
+          just build-simulator "$SIMULATOR" "$(nproc)" --targets-json "$TARGETS"
+          just ci-runtime package "$SIMULATOR" build/cache/runtime --targets-json "$TARGETS"
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: build/cache/runtime/
+          key: simulator-v3-${{ steps.key.outputs.key }}
+      - name: Export verified simulator runtime
+        run: just ci-runtime reuse "$SIMULATOR" build/cache/runtime build/ci-build --targets-json "$TARGETS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-sim-${{ matrix.simulator }}
+          path: build/ci-build/
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  package-runtime:
+    name: Package and smoke-test runtime
+    needs: [prepare, environment, simulators]
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      COSIM_ENV: container
+      COSIM_DEV_IMAGE: cosim-dev:ci
+      COSIM_BUILD_IMAGE_ID: ${{ needs.environment.outputs.image-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install runtime and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            zstd python3-yaml libslirp0 libpixman-1-0 libfdt1 libjson-c5
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-env
+          path: build/environment
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sim-qemu
+          path: build/sim/qemu
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sim-rocjitsu
+          path: build/sim/rocjitsu
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sim-rocm-ernic
+          path: build/sim/rocm-ernic
+      - name: Restore simulator runtimes and build cosim CLI
+        run: |
+          just ci-environment restore build/environment
+          just ci-runtime restore qemu build/sim/qemu --targets-json '["qemu-system-x86_64"]'
+          just ci-runtime restore rocjitsu build/sim/rocjitsu --targets-json '["rocjitsu"]'
+          just ci-runtime restore rocm-ernic build/sim/rocm-ernic --targets-json '["rocm-ernic"]'
+          cargo build --locked --release -p cosim-cli
+      - name: Stage and compress runtime bundle
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          stage="dist/stage"
+          rm -rf dist
+          mkdir -p "$stage/bin" "$stage/libexec" "$stage/docs"
+          install -m 0755 target/release/cosim "$stage/libexec/cosim"
+          cat > "$stage/bin/cosim" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+          export COSIM_WORKSPACE="${COSIM_WORKSPACE:-$ROOT}"
+          exec "$ROOT/libexec/cosim" --resources "$ROOT/resources" "$@"
+          EOF
+          chmod 0755 "$stage/bin/cosim"
+          sed -e "s|^DEFAULT_REPO=.*|DEFAULT_REPO=\"${REPO}\"|" \
+              -e "s|^DEFAULT_TAG=.*|DEFAULT_TAG=\"${TAG}\"|" \
+              scripts/host/install.sh > "$stage/bin/cosim-install"
+          chmod 0755 "$stage/bin/cosim-install"
+          cp -a resources "$stage/resources"
+          find "$stage/resources" -type d -name '__pycache__' -exec rm -rf {} +
+          cp -a LICENSE "$stage/LICENSE"
+          cp -a docs/NOTICE.md "$stage/docs/NOTICE.md"
+          for out in build/qemu build/rocjitsu/x86_64/Release build/rocm-ernic/x86_64/Release; do
+            python3 - "$out" "$stage/$out" <<'PY'
+          import json, pathlib, shutil, sys
+          src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          for rel in json.loads((src / "build-targets.json").read_text()) + ["build-targets.json"]:
+              target = dst / rel
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(src / rel, target)
+          PY
+          done
+          archive="dist/cosim-gpu-${TAG}-linux-x86_64.tar.zst"
+          tar -cf - -C "$stage" . | zstd -T0 -15 -o "$archive"
+          rm -rf "$stage"
+          ls -lh "$archive"
+      - name: Smoke-test standalone extracted runtime outside git repo
+        run: |
+          smoke="$RUNNER_TEMP/cosim-release-smoke"
+          rm -rf "$smoke"
+          mkdir -p "$smoke"
+          zstd -dc "dist/cosim-gpu-${TAG}-linux-x86_64.tar.zst" | tar -xf - -C "$smoke"
+          cd "$RUNNER_TEMP"
+          "$smoke/bin/cosim" inspect "$smoke/resources/machines/mi455x-ionic-2.yaml" >/dev/null
+          "$smoke/bin/cosim" inspect "$smoke/resources/clusters/mi455x-ionic-2x2.yaml" >/dev/null
+          PYTHONPATH="$smoke" python3 -m resources.images.cli --workspace "$smoke" inspect "$RELEASE_IMAGE_RECIPE" --runtime --json >/dev/null
+          "$smoke/build/qemu/qemu-system-x86_64" --version
+          "$smoke/build/qemu/qemu-img" --version
+          for bin in \
+            "$smoke/libexec/cosim" \
+            "$smoke/build/qemu/qemu-system-x86_64" \
+            "$smoke/build/rocjitsu/x86_64/Release/rocjitsu" \
+            "$smoke/build/rocm-ernic/x86_64/Release/rocm-ernic"; do
+            deps="$(ldd "$bin")"
+            if printf '%s\n' "$deps" | grep -F "not found"; then
+              echo "Unresolved shared library in $bin" >&2
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-runtime
+          path: dist/cosim-gpu-*.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  package-image:
+    name: Package prebuilt guest image
+    needs: [prepare, environment, simulators]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      IMAGE_SLUG: ${{ needs.prepare.outputs.image-slug }}
+      COSIM_ENV: container
+      COSIM_DEV_IMAGE: cosim-dev:ci
+      COSIM_BUILD_IMAGE_ID: ${{ needs.environment.outputs.image-id }}
+      COSIM_ARTIFACT_HEAD_REPO: ${{ github.repository_id }}
+      COSIM_ARTIFACT_BRANCH: main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Prepare image host and zstd
+        run: |
+          just ci-prepare-image-host "$RELEASE_IMAGE_RECIPE"
+          sudo apt-get install -y --no-install-recommends zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-env
+          path: build/environment
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sim-qemu
+          path: build/sim/qemu
+      - name: Restore build environment, QEMU tools, and image sources
+        run: |
+          just ci-environment restore build/environment
+          just ci-runtime restore qemu build/sim/qemu --targets-json '["qemu-system-x86_64"]'
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          just dev-sources --image "$RELEASE_IMAGE_RECIPE"
+      - name: Resolve recipe metadata and input key
+        id: image
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          from pathlib import Path
+          from resources.images.recipe import load_recipe
+          recipe = load_recipe(Path.cwd(), os.environ["RELEASE_IMAGE_RECIPE"])
+          print("directory=" + str(recipe.output_path(Path.cwd())))
+          print("base_sha256=" + recipe.base_sha256)
+          PY
+          img_key="$(just image key "$RELEASE_IMAGE_RECIPE")"
+          test -n "$img_key"
+          echo "key=$img_key" >> "$GITHUB_OUTPUT"
+      - name: Find retained verified image from main
+        id: retained
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_KEY: ${{ steps.image.outputs.key }}
+        run: just ci-find-image-artifact "$IMAGE_KEY" artifacts/image-selection.json "$RELEASE_IMAGE_RECIPE" >> "$GITHUB_OUTPUT"
+      - name: Download retained image artifact
+        if: steps.retained.outputs.artifact-id != ''
+        id: download-image
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ steps.retained.outputs.artifact-id }}
+          run-id: ${{ steps.retained.outputs.run-id }}
+          path: ${{ steps.retained.outputs.download-dir }}
+          merge-multiple: true
+      - name: Adopt retained image artifact
+        if: steps.download-image.outcome == 'success'
+        id: adopt-image
+        continue-on-error: true
+        env:
+          IMAGE_KEY: ${{ steps.image.outputs.key }}
+          DOWNLOAD_DIR: ${{ steps.retained.outputs.download-dir }}
+          IMAGE_DIRECTORY: ${{ steps.image.outputs.directory }}
+        run: just ci-adopt-image-artifact "$DOWNLOAD_DIR" "$IMAGE_DIRECTORY" "$IMAGE_KEY" "$RELEASE_IMAGE_RECIPE"
+      - name: Discard failed retained download
+        if: steps.download-image.outcome == 'failure' || steps.adopt-image.outcome == 'failure'
+        run: just ci-discard-image-download artifacts/image-selection.json
+      - uses: actions/cache@v4
+        if: steps.adopt-image.outcome != 'success'
+        with:
+          path: build/cache/packer/base
+          key: base-image-v1-${{ steps.image.outputs.base_sha256 }}
+      - name: Build and verify guest image when not retained
+        run: |
+          just build-image "$RELEASE_IMAGE_RECIPE"
+          just image verify "$RELEASE_IMAGE_RECIPE"
+      - name: Compress, split, and verify guest image archive
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          prefix="dist/cosim-image-${IMAGE_SLUG}-${TAG}.tar.zst.part"
+          tar -cf - "build/images/${RELEASE_IMAGE_RECIPE}" \
+            | zstd -T0 -9 \
+            | split -b 1500M -d -a 2 - "$prefix"
+          rm -rf "build/images/${RELEASE_IMAGE_RECIPE}"
+          cat "${prefix}"* | zstd -dc | tar -tf - >/dev/null
+          ls -lh dist/
+          df -h "$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-image
+          path: dist/cosim-image-*.tar.zst.part*
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, package-runtime, package-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-runtime
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-image
+          path: dist
+      - name: Generate SHA256SUMS and stamped install.sh
+        run: |
+          sed -e "s|^DEFAULT_REPO=.*|DEFAULT_REPO=\"${REPO}\"|" \
+              -e "s|^DEFAULT_TAG=.*|DEFAULT_TAG=\"${TAG}\"|" \
+              scripts/host/install.sh > dist/install.sh
+          chmod 0755 dist/install.sh
+          (
+            cd dist
+            LC_ALL=C sha256sum cosim-gpu-*.tar.zst cosim-image-*.tar.zst.part* > SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+      - name: Create or update GitHub Release
+        run: |
+          notes="$(mktemp)"
+          cat > "$notes" <<EOF
+          Prebuilt Linux x86_64 runtime (Ubuntu 24.04+) and prebuilt MI455X guest image (\`${RELEASE_IMAGE_RECIPE}\`).
+
+          ### Quick start (Ubuntu 24.04+ with KVM)
+
+          \`\`\`bash
+          # Install runtime dependencies once
+          sudo apt-get install -y curl zstd python3-yaml libslirp0 libpixman-1-0 libfdt1 libjson-c5
+
+          # 1. Install cosim runtime (~50 MiB)
+          curl -fsSL https://github.com/${REPO}/releases/download/${TAG}/install.sh | bash
+
+          # 2. Download the prebuilt MI455X + RDMA guest image (split parts verified by SHA256)
+          cosim-install --only-image
+
+          # 3. Launch a 2-GPU MI455X + Ionic RDMA session (or 2x2 multi-node cluster)
+          cosim run ~/.local/share/cosim-gpu/resources/machines/mi455x-ionic-2.yaml
+          \`\`\`
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$notes" --prerelease="$PRERELEASE"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            flags=(--target "$SHA")
+            if [ "$PRERELEASE" = true ]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/* --title "Cosim-GPU ${TAG}" --notes-file "$notes" "${flags[@]}"
+          fi
