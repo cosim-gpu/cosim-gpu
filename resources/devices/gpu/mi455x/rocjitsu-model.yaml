@@ -3,6 +3,7 @@
 # Derived from ROCm/rocm-systems ba26a04, gfx1250_mi455x.json.
 # Full upstream copyright and permission notice: docs/NOTICE.md.
 # PCI vendor/device IDs are supplied from device.toml at launch.
+config_version: 1
 thread_allocations:
 - num_threads: 1
   cpu_dispatch_threads: 1

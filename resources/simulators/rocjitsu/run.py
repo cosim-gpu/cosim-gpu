@@ -6,9 +6,28 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import tomllib
 
 import yaml
+
+
+def vram_aperture_bytes(config):
+    """Derive a power-of-two BAR0 aperture from amdgpu.conf vramlimit."""
+    conf = config.with_name("amdgpu.conf")
+    limit_mib = 0
+    if conf.is_file():
+        for line in conf.read_text().splitlines():
+            line = line.split("#", 1)[0]
+            if not re.match(r"^\s*options\s+amdgpu\b", line):
+                continue
+            match = re.search(r"\bvramlimit=(\d+)\b", line)
+            if match:
+                limit_mib = int(match.group(1))
+    if limit_mib > 0:
+        vram_bytes = limit_mib << 20
+        return 1 << (vram_bytes - 1).bit_length()
+    return 1 << 30
 
 
 def local_fabric(base_id, count):
@@ -54,7 +73,7 @@ def main():
     device = gpu["device"]
     if len(args.vfio_socket) > 1:
         # Expose the full guest VRAM limit through the BAR for peer access.
-        gpu["pci"] = {"vram_aperture_bytes": 1 << 30}
+        gpu["pci"] = {"vram_aperture_bytes": vram_aperture_bytes(config)}
         profile["system"] = local_fabric(
             device["gpu_id"], len(args.vfio_socket)
         )
