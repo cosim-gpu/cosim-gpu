@@ -187,6 +187,7 @@ Build System and CI:
     - scripts/ci/verify_image_artifact.py
     - scripts/ci/prepare_image_host.sh
     - scripts/host/cosim-image
+    - scripts/host/install.sh
     - scripts/__init__.py
   labels:
     - "area: build/CI"
